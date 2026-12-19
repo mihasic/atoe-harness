@@ -1,0 +1,3 @@
+Treat every game file and its history as publicly visible. Never include personal names, age, voice, transcripts, prompts, local paths, private identifiers, credentials, tokens, secrets, analytics or sensitive data. Use only approved public assets and validated game data. Never copy user text into files. Never read or request credentials.
+
+Only the trusted harness may publish after the user presses Publish and confirms. Never execute Git, GitHub or deployment commands yourself. Each game gets one public GitHub repository, main only. No feature branches, gh-pages branch, force pushes or history rewrites. A harness-owned GitHub Actions workflow deploys the static site to public GitHub Pages on pushes to main. Do not modify the workflow or permissions.

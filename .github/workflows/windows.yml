@@ -1,0 +1,87 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check release version
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($version -notmatch '^(0|[1-9][0-9]*)\.[0-9]$') { throw 'Expected a version in tenths' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw 'Tag must match VERSION'
+          }
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run Windows tests and build x64
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+          GOARCH: amd64
+        run: |
+          go test -count=1 ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path Atoe/runtime -Force
+          go build -trimpath -ldflags="-s -w -H windowsgui" -o Atoe/Atoe.exe .
+      - name: Verify portable runtime and test game controls
+        shell: pwsh
+        run: |
+          $node = 'node-v26.15.1-win-x64'
+          $digest = 'd2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e'
+          curl.exe -fsSL --retry 3 "https://nodejs.org/dist/v26.15.1/$node.zip" -o node.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash node.zip -Algorithm SHA256).Hash -ne $digest) { throw 'Node archive checksum mismatch' }
+          tar.exe -xf node.zip "$node/node.exe" "$node/LICENSE"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item "$node/node.exe","$node/LICENSE" Atoe/runtime/
+          & ./Atoe/runtime/node.exe --test controls.test.mjs
+      - name: Package portable app
+        shell: pwsh
+        run: |
+          Copy-Item LICENSE,branding/POEPSIK-LICENSE.txt,game/THREE-LICENSE.txt Atoe/
+          $file = 'Atoe-Windows-x64.zip'
+          Compress-Archive -Path Atoe -DestinationPath $file
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $file" | Set-Content "$file.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            Atoe-Windows-x64.zip
+            Atoe-Windows-x64.zip.sha256
+            RELEASE_NOTES.md
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag' && github.event_name == 'push'
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+      - name: Publish Windows release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$env:GITHUB_REF_NAME" Atoe-Windows-x64.zip Atoe-Windows-x64.zip.sha256 --repo "$env:GITHUB_REPOSITORY" --verify-tag --title "Atoe $env:GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md

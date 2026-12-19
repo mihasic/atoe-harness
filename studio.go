@@ -1,0 +1,235 @@
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"embed"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+//go:embed game/*
+var assets embed.FS
+
+type Game struct {
+	Sky, Player, Obstacle, Shape string
+	Speed, Lanes, Spacing        int
+}
+
+var starter = Game{"#16132e", "#44ffdf", "#ff4670", "ship", 12, 5, 10}
+var color = regexp.MustCompile("^#[a-fA-F0-9]{6}$")
+
+func (g Game) valid() bool {
+	return color.MatchString(g.Sky) && color.MatchString(g.Player) && color.MatchString(g.Obstacle) &&
+		(g.Shape == "ship" || g.Shape == "cube" || g.Shape == "ball") && g.Speed >= 4 && g.Speed <= 30 && g.Lanes >= 3 && g.Lanes <= 9 && g.Spacing >= 6 && g.Spacing <= 20
+}
+
+type Project struct {
+	Name    string
+	History []Game
+	Remote  Remote
+}
+
+func (p Project) current() Game { return p.History[len(p.History)-1] }
+func (p Project) add(g Game) Project {
+	h := append(p.History, g)
+	if len(h) > 21 {
+		h = h[len(h)-21:]
+	}
+	p.History = h
+	return p
+}
+func load(path string) ([]Project, error) {
+	b, e := os.ReadFile(path)
+	if os.IsNotExist(e) {
+		return []Project{}, nil
+	}
+	if e != nil {
+		return nil, e
+	}
+	var ps []Project
+	if json.Unmarshal(b, &ps) != nil || len(ps) == 0 {
+		return nil, errors.New("bad library")
+	}
+	for _, p := range ps {
+		if len(p.History) == 0 {
+			return nil, errors.New("missing version")
+		}
+		for _, g := range p.History {
+			if !g.valid() {
+				return nil, errors.New("invalid game")
+			}
+		}
+	}
+	return ps, nil
+}
+func save(path string, ps []Project) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	b, e := json.Marshal(ps)
+	if e != nil {
+		return e
+	}
+	if e = os.WriteFile(path+".tmp", b, 0600); e != nil {
+		return e
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+var route = regexp.MustCompile(`^([[:alnum:]_-]+/)*[[:alnum:]_-]+/?$`)
+
+func preview(g Game) (string, func(), error) {
+	ln, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		return "", nil, e
+	}
+	root := "/" + rand.Text() + "/"
+	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Host != ln.Addr().String() || !strings.HasPrefix(r.URL.Path, root) {
+			http.NotFound(w, r)
+			return
+		}
+		file := strings.TrimPrefix(r.URL.Path, root)
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if file == "" || (strings.Contains(r.Header.Get("Accept"), "text/html") && route.MatchString(file)) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			page, _ := assets.ReadFile("game/index.html")
+			w.Write(bytes.Replace(page, []byte("<html lang=\"en\">"), []byte(`<html lang="en"><base href="`+root+`">`), 1))
+			return
+		}
+		switch file {
+		case "settings.json":
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(g)
+			return
+		case "game.js", "controls.js", "three.core.js", "three.module.js":
+			w.Header().Set("Content-Type", "text/javascript")
+		case "style.css":
+			w.Header().Set("Content-Type", "text/css")
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		f, err := assets.Open("game/" + file)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer f.Close()
+		io.Copy(w, f)
+	})}
+	go server.Serve(ln)
+	return "http://" + ln.Addr().String() + root, func() { server.Close() }, nil
+}
+
+type object = map[string]any
+
+var apiKey string
+var client = &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+func post(endpoint string, body object, out any) error {
+	key := apiKey
+	if key == "" {
+		return errors.New("missing key")
+	}
+	b, e := json.Marshal(body)
+	if e != nil {
+		return e
+	}
+	req, e := http.NewRequest("POST", "https://openrouter.ai/api/v1/"+endpoint, bytes.NewReader(b))
+	if e != nil {
+		return e
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	res, e := client.Do(req)
+	if e != nil {
+		return e
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return errors.New("provider unavailable")
+	}
+	return json.NewDecoder(io.LimitReader(res.Body, 128<<10)).Decode(out)
+}
+func change(g Game, idea string) (Game, error) {
+	next, _, err := editWithMemory(g, idea, "{}")
+	return next.Game, err
+}
+func editWithMemory(g Game, idea, hints string) (editProposal, *question, error) {
+	idea = cleanIdea(idea)
+	if idea == "" {
+		return editProposal{Game: g}, nil, ignoredIdea
+	}
+	current, _ := json.Marshal(g)
+	var out struct {
+		Choices []struct{ Message struct{ Content string } }
+	}
+	err := post("chat/completions", object{"model": "z-ai/glm-5.3-flash", "max_tokens": 1600, "response_format": object{"type": "json_object"}, "messages": []object{
+		{"role": "system", "content": instructions + memoryPrompt(hints) + "Active task: game settings and memory review only. No coding tools. Edit this 3D dodge game using mixed Russian, Dutch, Ukrainian or English. Return ONLY complete JSON with the same game keys plus optional Memory or Choice, retaining unrelated fields. Sky, Player, Obstacle are #rrggbb. Shape ship|ball|cube. Integers Speed 4..30, Lanes 3..9, Spacing 6..20. If impossible return unchanged. Current: " + string(current)},
+		{"role": "user", "content": idea},
+	}}, &out)
+	if err != nil {
+		return editProposal{Game: g}, nil, err
+	}
+	var next editProposal
+	if len(out.Choices) == 0 || json.Unmarshal([]byte(out.Choices[0].Message.Content), &next) != nil || !next.valid() {
+		return editProposal{Game: g}, nil, errors.New("invalid edit")
+	}
+	if next.Choice != nil {
+		q, e := next.Choice.resolve(g)
+		return editProposal{Game: g}, q, e
+	}
+	return next, nil, nil
+}
+func wave(pcm []byte) []byte {
+	var b bytes.Buffer
+	write := func(v any) { binary.Write(&b, binary.LittleEndian, v) }
+	b.WriteString("RIFF")
+	write(uint32(36 + len(pcm)))
+	b.WriteString("WAVEfmt ")
+	write(uint32(16))
+	write([]uint16{1, 1})
+	write([]uint32{16000, 32000})
+	write([]uint16{2, 16})
+	b.WriteString("data")
+	write(uint32(len(pcm)))
+	b.Write(pcm)
+	return b.Bytes()
+}
+func translate(pcm []byte) (string, error) {
+	var out struct {
+		Output []struct{ Content []struct{ Type, Text string } }
+	}
+	err := post("responses", object{"model": "~google/gemini-flash-latest", "instructions": speechInstructions, "max_output_tokens": 800, "input": []object{{"role": "user", "content": []object{
+		{"type": "input_text", "text": "Translate mixed Russian, Dutch, Ukrainian and English speech into one short English game edit or game preference. Keep requests to remember or forget game facts. Omit real people’s names and personal details. Preserve fictional character names. Return only the safe edit or ? if unclear, unsafe or only swearing."},
+		{"type": "input_audio", "input_audio": object{"format": "wav", "data": base64.StdEncoding.EncodeToString(wave(pcm))}},
+	}}}}, &out)
+	if err != nil {
+		return "", err
+	}
+	for _, item := range out.Output {
+		for _, part := range item.Content {
+			if part.Type == "output_text" && len(part.Text) <= 800 {
+				text := cleanIdea(part.Text)
+				if text == "" {
+					return "", ignoredIdea
+				}
+				return text, nil
+			}
+		}
+	}
+	return "", errors.New("unclear")
+}
