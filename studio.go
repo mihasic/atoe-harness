@@ -222,7 +222,7 @@ func translateWAV(wav []byte) (string, error) {
 		Choices []struct{ Message struct{ Content string } }
 	}
 	err := post("chat/completions", object{
-		"model":      "google/gemini-3.1-flash-lite",
+		"model":      "mistralai/voxtral-small-24b-2507",
 		"max_tokens": 800,
 		"messages": []object{
 			{"role": "system", "content": speechInstructions + " You are an accurate multilingual speech recognizer for Russian, Dutch, Ukrainian, and English (including mixed-language speech). Transcribe or clearly express what the speaker said in the language they spoke (or English if heavily mixed). Preserve fictional character names and game titles. Omit real people's names and personal details. Return only the clean text, or ? if the audio is silent or completely unintelligible."},
