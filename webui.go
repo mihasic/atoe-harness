@@ -282,7 +282,7 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 	case "state":
 		writeJSON(w, s.statePayload())
 
-	case "projects":
+	case "projects", "projects/new":
 		var req struct{ Name string }
 		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
 		name := strings.TrimSpace(req.Name)

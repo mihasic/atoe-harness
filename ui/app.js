@@ -56,6 +56,12 @@ function setScreen(name) {
   document.getElementById("homeScreen").classList.toggle("hidden", name !== "home");
   document.getElementById("studioScreen").classList.toggle("hidden", name !== "studio");
   render();
+  if (name === "studio") {
+    document.getElementById("chatInput").focus();
+  } else {
+    const firstCard = document.querySelector("#gameGrid .game-card");
+    (firstCard || document.getElementById("btnNewGame")).focus();
+  }
 }
 
 function render() {
@@ -74,27 +80,37 @@ function renderHome() {
     return;
   }
   state.projects.forEach((p, idx) => {
+    const g = p.current || {};
     const card = document.createElement("div");
     card.className = "game-card";
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-label", "Open " + p.name);
     card.innerHTML = `
       <div class="game-card-top">
         <div class="game-card-title">${escapeHTML(p.name)}</div>
         <div class="swatches">
-          <span class="swatch" style="background:${escapeHTML(p.sky || "#38bdf8")}"></span>
-          <span class="swatch" style="background:${escapeHTML(p.player || "#facc15")}"></span>
-          <span class="swatch" style="background:${escapeHTML(p.obstacle || "#ef4444")}"></span>
+          <span class="swatch" style="background:${escapeHTML(g.Sky || "#38bdf8")}"></span>
+          <span class="swatch" style="background:${escapeHTML(g.Player || "#facc15")}"></span>
+          <span class="swatch" style="background:${escapeHTML(g.Obstacle || "#ef4444")}"></span>
         </div>
       </div>
       <div class="game-card-actions">
         <button class="card-open-btn">Build</button>
         <button class="card-play-btn">▶ Play</button>
-        <button class="card-del-btn" title="Delete game">✕</button>
+        <button class="card-del-btn" title="Delete game" aria-label="Delete ${escapeHTML(p.name)}">✕</button>
       </div>
     `;
     const openGame = async () => {
       state = await api("projects/select", { index: idx });
       setScreen("studio");
     };
+    card.addEventListener("keydown", (e) => {
+      if (e.target === card && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        openGame();
+      }
+    });
     card.querySelector(".game-card-top").onclick = openGame;
     card.querySelector(".card-open-btn").onclick = openGame;
     card.querySelector(".card-play-btn").onclick = async (e) => {
@@ -121,7 +137,7 @@ function renderHome() {
 function renderStudio() {
   const active = state.projects && state.projects[state.selected];
   document.getElementById("projectTitle").textContent = active ? active.name : "My Game";
-  document.getElementById("btnUndo").disabled = !(active && active.canUndo);
+  document.getElementById("btnUndo").disabled = !(active && active.historyLen > 1);
 
   const stream = document.getElementById("chatStream");
   stream.innerHTML = "";
@@ -315,14 +331,17 @@ document.getElementById("btnNewCancel").onclick = () => document.getElementById(
 document.getElementById("btnNewCreate").onclick = async () => {
   const name = document.getElementById("newGameName").value.trim() || "New Game";
   document.getElementById("newModal").classList.add("hidden");
-  state = await api("projects/new", { name });
+  state = await api("projects", { name });
   setScreen("studio");
 };
 document.getElementById("newGameName").addEventListener("keydown", (e) => {
   if (e.key === "Enter") document.getElementById("btnNewCreate").click();
 });
 
-const openSettings = () => document.getElementById("settingsModal").classList.remove("hidden");
+const openSettings = () => {
+  document.getElementById("settingsModal").classList.remove("hidden");
+  document.getElementById("apiKeyInput").focus();
+};
 document.getElementById("btnSettingsHome").onclick = openSettings;
 document.getElementById("btnSettingsStudio").onclick = openSettings;
 document.getElementById("btnSettingsCancel").onclick = () => document.getElementById("settingsModal").classList.add("hidden");
@@ -332,6 +351,54 @@ document.getElementById("btnSettingsSave").onclick = async () => {
   document.getElementById("settingsModal").classList.add("hidden");
   showToast(res.error || "API key saved!");
 };
+document.getElementById("apiKeyInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") document.getElementById("btnSettingsSave").click();
+});
+
+// Global keyboard navigation (Escape, Arrow keys on Home grid, shortcuts)
+document.addEventListener("keydown", (e) => {
+  const newModal = document.getElementById("newModal");
+  const settingsModal = document.getElementById("settingsModal");
+  if (e.key === "Escape") {
+    if (!newModal.classList.contains("hidden")) {
+      newModal.classList.add("hidden");
+      document.getElementById("btnNewGame").focus();
+      return;
+    }
+    if (!settingsModal.classList.contains("hidden")) {
+      settingsModal.classList.add("hidden");
+      return;
+    }
+    if (currentScreen === "studio") {
+      setScreen("home");
+      return;
+    }
+  }
+  const tag = (document.activeElement && document.activeElement.tagName) || "";
+  const inInput = tag === "INPUT" || tag === "TEXTAREA";
+  if (currentScreen === "home" && !inInput && newModal.classList.contains("hidden") && settingsModal.classList.contains("hidden")) {
+    const cards = Array.from(document.querySelectorAll("#gameGrid .game-card"));
+    const idx = cards.indexOf(document.activeElement);
+    if ((e.key === "ArrowRight" || e.key === "ArrowDown") && cards.length) {
+      e.preventDefault();
+      cards[(idx + 1) % cards.length].focus();
+    } else if ((e.key === "ArrowLeft" || e.key === "ArrowUp") && cards.length) {
+      e.preventDefault();
+      cards[(idx - 1 + cards.length) % cards.length].focus();
+    } else if (e.key.toLowerCase() === "n") {
+      e.preventDefault();
+      document.getElementById("btnNewGame").click();
+    }
+  } else if (currentScreen === "studio" && e.altKey) {
+    if (e.key.toLowerCase() === "p") {
+      e.preventDefault();
+      document.getElementById("btnPlay").click();
+    } else if (e.key.toLowerCase() === "m") {
+      e.preventDefault();
+      toggleMic("chat");
+    }
+  }
+});
 
 document.getElementById("btnFullscreenHome").onclick = toggleFullscreen;
 document.getElementById("btnFullscreenStudio").onclick = toggleFullscreen;
