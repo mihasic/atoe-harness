@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const agentModel = "google/gemini-3.8-flash"
+const agentModel = "z-ai/glm-5.3-flash"
 
 type toolCall struct {
 	ID       string `json:"id"`
