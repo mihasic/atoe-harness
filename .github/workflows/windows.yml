@@ -29,7 +29,19 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Run Windows tests and build x64
+      - name: Verify bundled runtime and test game controls
+        shell: pwsh
+        run: |
+          $node = 'node-v26.15.1-win-x64'
+          $digest = 'd2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e'
+          curl.exe -fsSL --retry 3 "https://nodejs.org/dist/v26.15.1/$node.zip" -o runtime_windows_amd64.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash runtime_windows_amd64.zip -Algorithm SHA256).Hash -ne $digest) { throw 'Node archive checksum mismatch' }
+          tar.exe -xf runtime_windows_amd64.zip "$node/node.exe" "$node/npm.cmd"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "./$node/node.exe" --test controls.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run Windows tests and build single-executable x64
         shell: pwsh
         env:
           CGO_ENABLED: '0'
@@ -37,26 +49,13 @@ jobs:
         run: |
           go test -count=1 ./...
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Path Atoe/runtime -Force
-          go build -trimpath -ldflags="-s -w -H windowsgui" -o Atoe/Atoe.exe .
-      - name: Verify portable runtime and test game controls
+          go build -tags bundled_runtime -trimpath -ldflags="-s -w -H windowsgui" -o Atoe.exe .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Package single-executable app
         shell: pwsh
         run: |
-          $node = 'node-v26.15.1-win-x64'
-          $digest = 'd2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e'
-          curl.exe -fsSL --retry 3 "https://nodejs.org/dist/v26.15.1/$node.zip" -o node.zip
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash node.zip -Algorithm SHA256).Hash -ne $digest) { throw 'Node archive checksum mismatch' }
-          tar.exe -xf node.zip "$node/node.exe" "$node/LICENSE"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item "$node/node.exe","$node/LICENSE" Atoe/runtime/
-          & ./Atoe/runtime/node.exe --test controls.test.mjs
-      - name: Package portable app
-        shell: pwsh
-        run: |
-          Copy-Item LICENSE,branding/POEPSIK-LICENSE.txt,game/THREE-LICENSE.txt Atoe/
           $file = 'Atoe-Windows-x64.zip'
-          Compress-Archive -Path Atoe -DestinationPath $file
+          Compress-Archive -Path Atoe.exe -DestinationPath $file -Force
           $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $file" | Set-Content "$file.sha256" -Encoding ascii
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

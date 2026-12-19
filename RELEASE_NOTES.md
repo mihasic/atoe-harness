@@ -1,6 +1,6 @@
 ## Atoe 0.1 for Windows x64
 
-Download **Atoe-Windows-x64.zip**, extract the entire folder and open **Atoe/Atoe.exe**. No administrator access, Git installation or system Node installation is needed. The executable is unsigned.
+Download **Atoe-Windows-x64.zip**, extract **Atoe.exe** and open it. On first run it installs the bundled Node.js runtime and npm tooling into your local user folder without administrator access, Git installation or system Node installation. The executable is unsigned.
 
 - Create and customize a Three.js obstacle racer, play in your usual browser and undo changes.
 - Dictate ideas in Russian, Dutch, Ukrainian or English, or type a request.

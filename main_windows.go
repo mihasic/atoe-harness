@@ -122,6 +122,7 @@ func main() {
 		return
 	}
 	defer memories.close()
+	go ensureBundledRuntime()
 	instance, _, _ = kernel.NewProc("GetModuleHandleW").Call(0)
 	c := class{icon: win("LoadIconW", instance, 1), fn: syscall.NewCallback(proc), instance: instance, background: 16, cursor: win("LoadCursorW", 0, 32512), name: str("AtoeStudio")}
 	win("RegisterClassW", uintptr(unsafe.Pointer(&c)))

@@ -8,3 +8,4 @@ games.json.tmp
 memory/
 *.pem
 *.key
+runtime_windows_amd64.zip

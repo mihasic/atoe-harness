@@ -18,17 +18,16 @@ release/node.zip:
 	curl -fSL https://nodejs.org/dist/v26.15.1/$(NODE).zip -o $@.part
 	mv $@.part $@
 
-portable: windows release/node.zip
+portable: release/node.zip
 	echo "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e  release/node.zip" | shasum -a 256 -c -
-	mkdir -p release/Atoe/runtime
-	cp release/Atoe.exe LICENSE branding/POEPSIK-LICENSE.txt game/THREE-LICENSE.txt release/Atoe/
-	unzip -p release/node.zip $(NODE)/node.exe > release/Atoe/runtime/node.exe
-	unzip -p release/node.zip $(NODE)/LICENSE > release/Atoe/runtime/LICENSE
-	cd release && zip -q -FS Atoe-Windows-x64.zip Atoe/Atoe.exe Atoe/LICENSE Atoe/POEPSIK-LICENSE.txt Atoe/THREE-LICENSE.txt Atoe/runtime/node.exe Atoe/runtime/LICENSE
+	cp release/node.zip runtime_windows_amd64.zip
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags bundled_runtime -trimpath -ldflags="-s -w -H windowsgui" -o release/Atoe.exe .
+	rm -f runtime_windows_amd64.zip
+	cd release && zip -q -FS Atoe-Windows-x64.zip Atoe.exe
 
 .PHONY: icons
 icons:
 	mkdir -p release/Poepsik.iconset
 	swift -module-cache-path release/swift-cache branding/icons.swift
 	iconutil -c icns release/Poepsik.iconset -o branding/Poepsik.icns
-	go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -ico release/Poepsik.ico -o poepsik_windows_amd64.syso
+	go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -ico release/Poepsik.ico -manifest branding/Atoe.exe.manifest -o poepsik_windows_amd64.syso
