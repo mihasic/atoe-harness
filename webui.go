@@ -294,15 +294,18 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 			s.previewStop = nil
 		}
 		ws := projectWorkspace(library[selected].Name)
-		if _, err := os.Stat(filepath.Join(ws, "index.html")); err == nil {
-			url, stop, err := previewDir(ws)
-			if err != nil {
-				writeJSON(w, map[string]any{"error": err.Error()})
+		for _, sub := range []string{"dist", "build", "public", "."} {
+			dir := filepath.Join(ws, sub)
+			if _, err := os.Stat(filepath.Join(dir, "index.html")); err == nil {
+				url, stop, err := previewDir(dir)
+				if err != nil {
+					writeJSON(w, map[string]any{"error": err.Error()})
+					return
+				}
+				s.previewStop = stop
+				writeJSON(w, map[string]any{"url": url})
 				return
 			}
-			s.previewStop = stop
-			writeJSON(w, map[string]any{"url": url})
-			return
 		}
 		url, stop, err := preview(library[selected].current())
 		if err != nil {

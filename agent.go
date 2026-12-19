@@ -101,6 +101,22 @@ func agentTools() []object {
 		{
 			"type": "function",
 			"function": object{
+				"name":        "edit_file",
+				"description": "Make a targeted search-and-replace edit in an existing file.",
+				"parameters": object{
+					"type": "object",
+					"properties": object{
+						"path":        object{"type": "string", "description": "Path to file (relative to workspace or absolute)"},
+						"target":      object{"type": "string", "description": "Exact text to find"},
+						"replacement": object{"type": "string", "description": "Replacement text"},
+					},
+					"required": []string{"path", "target", "replacement"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": object{
 				"name":        "list_dir",
 				"description": "List files and subdirectories in a directory.",
 				"parameters": object{
@@ -298,6 +314,21 @@ func executeTool(workspace, name, rawArgs string) string {
 			return "error: " + err.Error()
 		}
 		return "Wrote " + p
+	case "edit_file":
+		p := resolvePath(workspace, args["path"])
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		src := string(b)
+		if !strings.Contains(src, args["target"]) {
+			return "error: target text not found in " + p
+		}
+		updated := strings.Replace(src, args["target"], args["replacement"], 1)
+		if err := os.WriteFile(p, []byte(updated), 0600); err != nil {
+			return "error: " + err.Error()
+		}
+		return "Edited " + p
 	case "list_dir":
 		p := resolvePath(workspace, args["path"])
 		entries, err := os.ReadDir(p)
@@ -336,20 +367,23 @@ func executeTool(workspace, name, rawArgs string) string {
 func runAgentTurn(workspace, projectName string, history []object, userText string) (string, []object, error) {
 	if len(history) == 0 {
 		sysPrompt := fmt.Sprintf(
-			"You are Atoe, a capable coding and game-development assistant (like Codex / Pi / Antigravity) running on %s/%s.\n"+
+			"You are Atoe, an advanced game-development and coding agent (like Codex / Pi / Antigravity) running on %s/%s.\n"+
 				"Active project: %s\nWorkspace directory: %s\n\n"+
-				"You have full access to tools: run_command (PowerShell/shell with bundled Node.js & npm on PATH), read_file, write_file, list_dir, clone_github_repo, and web_fetch.\n"+
-				"- When asked to clone, fork, or download a GitHub repo (e.g. mihasic/poepsik-stars), use clone_github_repo right away.\n"+
-				"- You can install portable git, npm packages, run node scripts, build/test games, and edit code in the workspace without needing admin rights.\n"+
-				"- Reply in clear, helpful Markdown in the same language the user used (Russian, Dutch, Ukrainian, or English).",
-			runtime.GOOS, runtime.GOARCH, projectName, workspace,
+				"You have full access to tools: run_command (PowerShell/shell with bundled Node.js & npm on PATH), read_file, write_file, edit_file, list_dir, clone_github_repo, and web_fetch.\n"+
+				"- Build rich, polished, multi-file web/3D games (Three.js, Canvas, WebAudio, TypeScript/Vite, npm packages, procedural assets, levels, menus, particles, physics).\n"+
+				"- Every game MUST be playable without a mouse: pair arrow keys with WASD, support touch and touchpad input, provide large on-screen controls, and include start/retry/menus in keyboard & touch coverage.\n"+
+				"- When asked to clone, fork, or download a GitHub repo (e.g. mihasic/poepsik-stars), use clone_github_repo right away, inspect the repo, install dependencies, and continue development.\n"+
+				"- If a project uses a build step (e.g. Vite), run `npm run build` so `dist/index.html` is ready for the Play button.\n"+
+				"- Reply in clear, helpful Markdown in the same language the user used (Russian, Dutch, Ukrainian, or English).\n\n"+
+				"Game & architecture guidance:\n%s",
+			runtime.GOOS, runtime.GOARCH, projectName, workspace, instructions,
 		)
 		history = append(history, object{"role": "system", "content": sysPrompt})
 	}
 	history = append(history, object{"role": "user", "content": userText})
 
 	var toolLog []string
-	for step := 0; step < 15; step++ {
+	for step := 0; step < 40; step++ {
 		var out struct {
 			Choices []struct {
 				Message struct {
