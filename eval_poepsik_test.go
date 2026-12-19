@@ -19,6 +19,8 @@ func TestEvalPoepsikRussian(t *testing.T) {
 		t.Skip("Skipping live eval: set OPENROUTER_API_KEY or save OpenRouter key in keychain to run")
 	}
 	apiKey = key
+	agentLogger = t.Logf
+	defer func() { agentLogger = nil }()
 
 	ws := t.TempDir()
 	out := cloneGitHubRepo(ws, "mihasic/poepsik-stars", "")

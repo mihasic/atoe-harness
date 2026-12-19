@@ -24,6 +24,14 @@ const (
 	helperModel = "openrouter/auto"
 )
 
+var agentLogger func(format string, args ...any)
+
+func logAgent(format string, args ...any) {
+	if agentLogger != nil {
+		agentLogger(format, args...)
+	}
+}
+
 type toolCall struct {
 	ID       string `json:"id"`
 	Type     string `json:"type"`
@@ -105,15 +113,27 @@ func agentTools() []object {
 			"type": "function",
 			"function": object{
 				"name":        "edit_file",
-				"description": "Make a targeted search-and-replace edit in an existing file.",
+				"description": "Make one or more targeted search-and-replace edits in an existing file. Pass either target+replacement for a single edit, OR an edits array of {target, replacement} pairs to batch all edits to the same file in ONE call (much faster).",
 				"parameters": object{
 					"type": "object",
 					"properties": object{
 						"path":        object{"type": "string", "description": "Path to file (relative to workspace or absolute)"},
-						"target":      object{"type": "string", "description": "Exact text to find"},
-						"replacement": object{"type": "string", "description": "Replacement text"},
+						"target":      object{"type": "string", "description": "Exact text to find (for single edit)"},
+						"replacement": object{"type": "string", "description": "Replacement text (for single edit)"},
+						"edits": object{
+							"type":        "array",
+							"description": "Batch of {target, replacement} edits to apply to this file in one call",
+							"items": object{
+								"type": "object",
+								"properties": object{
+									"target":      object{"type": "string"},
+									"replacement": object{"type": "string"},
+								},
+								"required": []string{"target", "replacement"},
+							},
+						},
 					},
-					"required": []string{"path", "target", "replacement"},
+					"required": []string{"path"},
 				},
 			},
 		},
@@ -323,14 +343,17 @@ func cloneGitHubRepo(workspace, repo, target string) string {
 }
 
 func executeTool(workspace, name, rawArgs string) string {
-	var args map[string]string
+	var raw map[string]any
 	if strings.TrimSpace(rawArgs) != "" {
-		if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		if err := json.Unmarshal([]byte(rawArgs), &raw); err != nil {
 			return "error: invalid tool JSON arguments (" + err.Error() + "). Use smaller targeted edit_file calls instead of rewriting huge files."
 		}
 	}
-	if args == nil {
-		args = map[string]string{}
+	args := map[string]string{}
+	for k, v := range raw {
+		if s, ok := v.(string); ok {
+			args[k] = s
+		}
 	}
 
 	switch name {
@@ -362,14 +385,47 @@ func executeTool(workspace, name, rawArgs string) string {
 			return "error: " + err.Error()
 		}
 		src := string(b)
-		if !strings.Contains(src, args["target"]) {
+		type editPair struct {
+			Target      string
+			Replacement string
+		}
+		var pairs []editPair
+		if list, ok := raw["edits"].([]any); ok && len(list) > 0 {
+			for _, item := range list {
+				if m, ok := item.(map[string]any); ok {
+					t, _ := m["target"].(string)
+					r, _ := m["replacement"].(string)
+					if t != "" {
+						pairs = append(pairs, editPair{Target: t, Replacement: r})
+					}
+				}
+			}
+		} else if args["target"] != "" {
+			pairs = append(pairs, editPair{Target: args["target"], Replacement: args["replacement"]})
+		}
+		if len(pairs) == 0 {
+			return "error: provide target+replacement or non-empty edits array"
+		}
+		applied := 0
+		var missed []string
+		for _, ep := range pairs {
+			if !strings.Contains(src, ep.Target) {
+				missed = append(missed, ep.Target)
+				continue
+			}
+			src = strings.Replace(src, ep.Target, ep.Replacement, 1)
+			applied++
+		}
+		if applied == 0 {
 			return "error: target text not found in " + p
 		}
-		updated := strings.Replace(src, args["target"], args["replacement"], 1)
-		if err := os.WriteFile(p, []byte(updated), 0600); err != nil {
+		if err := os.WriteFile(p, []byte(src), 0600); err != nil {
 			return "error: " + err.Error()
 		}
-		return "Edited " + p
+		if len(missed) > 0 {
+			return fmt.Sprintf("Edited %s (%d applied, %d not found)", p, applied, len(missed))
+		}
+		return fmt.Sprintf("Edited %s (%d edits applied)", p, applied)
 	case "list_dir":
 		p := resolvePath(workspace, args["path"])
 		entries, err := os.ReadDir(p)
@@ -519,7 +575,7 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 			"You are Atoe, a friendly, creative game-making assistant and autonomous coding agent running on %s/%s.\n"+
 				"Active game: %s\nWorkspace directory: %s\n\n"+
 				"You have full access to tools: run_command (PowerShell/shell with bundled Node.js & npm on PATH), read_file, write_file, edit_file, list_dir, search_files, clone_github_repo, web_fetch, and translate_text.\n"+
-				"- Prefer targeted `edit_file` calls over rewriting large files with `write_file`. Use `search_files` to find all occurrences across the workspace.\n"+
+				"- Prefer batching multiple edits to the same file into ONE `edit_file` call using the `edits` array instead of many sequential calls or rewriting huge files. Use `search_files` to find all occurrences across the workspace.\n"+
 				"- Build fun, polished, multi-file web/3D games (Three.js, Canvas, WebAudio, TypeScript/Vite, npm packages, levels, menus, particles, physics).\n"+
 				"- Every game MUST be playable without a mouse: pair arrow keys with WASD, support touch and touchpad input, provide large on-screen controls, and include start/retry/menus in keyboard & touch coverage.\n"+
 				"- When asked to clone, fork, or download a GitHub repo (e.g. mihasic/poepsik-stars), use clone_github_repo right away, install dependencies, and continue building.\n"+
@@ -611,6 +667,7 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 	var toolLog []string
 	verifiedOnce := false
 	for step := 0; step < 40; step++ {
+		logAgent("step %d: calling %s (history=%d)", step, agentModel, len(history))
 		var out struct {
 			Choices []struct {
 				Message struct {
@@ -670,7 +727,9 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 		})
 		for _, tc := range msg.ToolCalls {
 			toolLog = append(toolLog, tc.Function.Name)
+			logAgent("  tool: %s args=%d bytes", tc.Function.Name, len(tc.Function.Arguments))
 			result := executeTool(workspace, tc.Function.Name, tc.Function.Arguments)
+			logAgent("  -> result: %d bytes", len(result))
 			history = append(history, object{
 				"role":         "tool",
 				"tool_call_id": tc.ID,
