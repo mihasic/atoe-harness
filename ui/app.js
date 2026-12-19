@@ -425,31 +425,55 @@ document.addEventListener("keydown", (e) => {
 document.getElementById("btnFullscreenHome").onclick = toggleFullscreen;
 document.getElementById("btnFullscreenStudio").onclick = toggleFullscreen;
 
-// Auto-update check
-async function checkUpdates() {
+// Auto-update check (on startup, every 5 min, and on manual click)
+let latestUpdate = null;
+
+async function checkUpdates(manual = false, forceFresh = false) {
+  const btn = document.getElementById("btnUpdateHome");
+  const label = document.getElementById("updateLabelHome");
   try {
-    const info = await api("update");
-    if (info && info.available) {
-      const btn = document.getElementById("btnUpdateHome");
-      document.getElementById("updateLabelHome").textContent = "Update v" + info.latest;
-      btn.classList.remove("hidden");
-      btn.onclick = async () => {
-        btn.disabled = true;
-        showToast("Downloading update v" + info.latest + "...");
-        const res = await api("update/apply", {});
-        if (res.error) {
-          showToast(res.error);
-          btn.disabled = false;
-        } else {
-          showToast("Updating and restarting...");
-        }
-      };
+    if (manual) {
+      btn.disabled = true;
+      label.textContent = "Checking...";
     }
-  } catch {}
+    const info = await api(manual || forceFresh ? "update?fresh=1" : "update");
+    latestUpdate = info;
+    if (info && info.available) {
+      btn.classList.add("update-btn");
+      label.textContent = "Update v" + info.latest;
+      if (manual) showToast("Update v" + info.latest + " is available! Click again to install.");
+    } else {
+      btn.classList.remove("update-btn");
+      label.textContent = "Updates";
+      if (manual) showToast("You're up to date (v" + (info && info.current ? info.current : "?") + ")");
+    }
+  } catch {
+    if (manual) showToast("Could not check for updates.");
+  } finally {
+    btn.disabled = false;
+  }
 }
+
+document.getElementById("btnUpdateHome").onclick = async () => {
+  const btn = document.getElementById("btnUpdateHome");
+  if (latestUpdate && latestUpdate.available) {
+    btn.disabled = true;
+    showToast("Downloading update v" + latestUpdate.latest + "...");
+    const res = await api("update/apply", {});
+    if (res.error) {
+      showToast(res.error);
+      btn.disabled = false;
+    } else {
+      showToast("Updating and restarting...");
+    }
+  } else {
+    await checkUpdates(true);
+  }
+};
 
 (async function init() {
   state = await api("state");
   setScreen("home");
-  checkUpdates();
+  checkUpdates(false);
+  setInterval(() => checkUpdates(false, true), 5 * 60 * 1000);
 })();

@@ -606,10 +606,11 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		writeJSON(w, map[string]any{"url": liveURL, "message": "Published! Live at " + liveURL})
 
 	case "update":
+		fresh := r.URL.Query().Get("fresh") == "1"
 		updateMu.Lock()
 		info := updateState
 		updateMu.Unlock()
-		if info.Current == "" {
+		if fresh || info.Current == "" {
 			s.mu.Unlock()
 			info = checkForUpdate()
 			s.mu.Lock()
