@@ -548,11 +548,11 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 			history = append(history, object{"role": "assistant", "content": content})
 			reply := content
 			if len(toolLog) > 0 {
-				summaryLine := fmt.Sprintf("**Actions (%d):** %s", len(toolLog), strings.Join(toolLog, " · "))
+				devTag := fmt.Sprintf("[[actions:%d|%s]]", len(toolLog), strings.Join(toolLog, ", "))
 				if reply != "" {
-					reply = reply + "\n\n" + summaryLine
+					reply = reply + "\n\n" + devTag
 				} else {
-					reply = summaryLine + "\n\nDone! Press **Play** to try your game."
+					reply = "Done! Press **Play** to try your game.\n\n" + devTag
 				}
 			}
 			return reply, history, nil
@@ -564,7 +564,7 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 			"tool_calls": msg.ToolCalls,
 		})
 		for _, tc := range msg.ToolCalls {
-			toolLog = append(toolLog, fmt.Sprintf("`%s`", tc.Function.Name))
+			toolLog = append(toolLog, tc.Function.Name)
 			result := executeTool(workspace, tc.Function.Name, tc.Function.Arguments)
 			history = append(history, object{
 				"role":         "tool",

@@ -34,6 +34,9 @@ function renderMarkdown(md) {
   html = html.replace(/^- (.+)$/gm, "<li>$1</li>");
   html = html.replace(/(<li>[\s\S]*?<\/li>)/g, "<ul>$1</ul>");
   html = html.replace(/<\/ul>\s*<ul>/g, "");
+  html = html.replace(/\[\[actions:(\d+)\|([^\]]+)\]\]/g, (_, n, list) =>
+    `<details class="dev-actions"><summary>${n} steps</summary><div class="dev-actions-list">${list}</div></details>`
+  );
   html = html.replace(/\n\n+/g, "</p><p>");
   return `<p>${html}</p>`;
 }
