@@ -19,7 +19,10 @@ import (
 	"time"
 )
 
-const agentModel = "z-ai/glm-5.3-flash"
+const (
+	agentModel  = "z-ai/glm-5.3-flash"
+	helperModel = "openai/gpt-4o-mini"
+)
 
 type toolCall struct {
 	ID       string `json:"id"`
@@ -366,24 +369,109 @@ func executeTool(workspace, name, rawArgs string) string {
 	}
 }
 
+func compactHistory(history []object) []object {
+	if len(history) <= 24 {
+		return history
+	}
+	cut := len(history) - 12
+	for cut > 1 && history[cut]["role"] == "tool" {
+		cut--
+	}
+	if cut <= 1 {
+		return history
+	}
+	var notes []string
+	for _, m := range history[1:cut] {
+		role, _ := m["role"].(string)
+		content, _ := m["content"].(string)
+		content = strings.TrimSpace(content)
+		if content == "" || role == "tool" {
+			continue
+		}
+		if len(content) > 140 {
+			content = content[:140] + "…"
+		}
+		notes = append(notes, role+": "+content)
+	}
+	summary := "Earlier conversation summary (auto-compacted):\n" + strings.Join(notes, "\n")
+	out := make([]object, 0, 2+len(history)-cut)
+	out = append(out, history[0])
+	out = append(out, object{"role": "system", "content": summary})
+	out = append(out, history[cut:]...)
+	return out
+}
+
+func helperTranslate(text, instruction string) (string, error) {
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	err := post("chat/completions", object{
+		"model":      helperModel,
+		"max_tokens": 1000,
+		"messages": []object{
+			{"role": "system", "content": instruction},
+			{"role": "user", "content": text},
+		},
+	}, &out)
+	if err != nil || len(out.Choices) == 0 {
+		return "", errors.New("translate failed")
+	}
+	return strings.TrimSpace(out.Choices[0].Message.Content), nil
+}
+
 func runAgentTurn(workspace, projectName string, history []object, userText string) (string, []object, error) {
 	if len(history) == 0 {
 		sysPrompt := fmt.Sprintf(
-			"You are Atoe, an advanced game-development and coding agent (like Codex / Pi / Antigravity) running on %s/%s.\n"+
-				"Active project: %s\nWorkspace directory: %s\n\n"+
+			"You are Atoe, a friendly, creative game-making assistant and autonomous coding agent running on %s/%s.\n"+
+				"Active game: %s\nWorkspace directory: %s\n\n"+
 				"You have full access to tools: run_command (PowerShell/shell with bundled Node.js & npm on PATH), read_file, write_file, edit_file, list_dir, clone_github_repo, and web_fetch.\n"+
-				"- Build rich, polished, multi-file web/3D games (Three.js, Canvas, WebAudio, TypeScript/Vite, npm packages, procedural assets, levels, menus, particles, physics).\n"+
+				"- Build fun, polished, multi-file web/3D games (Three.js, Canvas, WebAudio, TypeScript/Vite, npm packages, levels, menus, particles, physics).\n"+
 				"- Every game MUST be playable without a mouse: pair arrow keys with WASD, support touch and touchpad input, provide large on-screen controls, and include start/retry/menus in keyboard & touch coverage.\n"+
-				"- When asked to clone, fork, or download a GitHub repo (e.g. mihasic/poepsik-stars), use clone_github_repo right away, inspect the repo, install dependencies, and continue development.\n"+
+				"- When asked to clone, fork, or download a GitHub repo (e.g. mihasic/poepsik-stars), use clone_github_repo right away, install dependencies, and continue building.\n"+
 				"- If a project uses a build step (e.g. Vite), run `npm run build` so `dist/index.html` is ready for the Play button.\n"+
-				"- Reply in clear, helpful Markdown in the same language the user used (Russian, Dutch, Ukrainian, or English).\n\n"+
+				"- Speak warmly and simply like a helpful creative partner for a kid. Avoid technical jargon unless asked. Always reply in the EXACT same language the user used (Dutch, Russian, Ukrainian, or English).\n\n"+
 				"Game & architecture guidance:\n%s",
 			runtime.GOOS, runtime.GOARCH, projectName, workspace, instructions,
 		)
 		history = append(history, object{"role": "system", "content": sysPrompt})
 	}
+	history = compactHistory(history)
 	history = append(history, object{"role": "user", "content": userText})
 
+	reply, newHistory, err := runAgentLoop(workspace, history)
+	if err == nil && strings.TrimSpace(reply) != "" {
+		return reply, newHistory, nil
+	}
+
+	// Fallback for Dutch/Ukrainian/other languages when primary model returns empty or fails:
+	// translate prompt to English, run coding agent, and translate reply back to user's language.
+	enPrompt, tErr := helperTranslate(userText, "Translate this game-development request into clear English. Return ONLY the English translation.")
+	if tErr != nil || enPrompt == "" {
+		if err != nil {
+			return "", history, err
+		}
+		return "I'm ready! Tell me what you'd like to build or change in your game.", newHistory, nil
+	}
+	retryHistory := append([]object{}, history[:len(history)-1]...)
+	retryHistory = append(retryHistory, object{"role": "user", "content": enPrompt})
+	reply, newHistory, err = runAgentLoop(workspace, retryHistory)
+	if err != nil {
+		return "", history, err
+	}
+	if strings.TrimSpace(reply) == "" {
+		reply = "Done! Press Play to try your game."
+	}
+	if localized, lErr := helperTranslate(reply, "Translate this short friendly game-builder reply into the same language as this user message: "+userText+"\nKeep Markdown formatting. Return ONLY the translated reply."); lErr == nil && localized != "" {
+		reply = localized
+	}
+	return reply, newHistory, nil
+}
+
+func runAgentLoop(workspace string, history []object) (string, []object, error) {
 	var toolLog []string
 	for step := 0; step < 40; step++ {
 		var out struct {
@@ -408,10 +496,18 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 		}
 		msg := out.Choices[0].Message
 		if len(msg.ToolCalls) == 0 {
-			history = append(history, object{"role": "assistant", "content": msg.Content})
-			reply := msg.Content
+			content := strings.TrimSpace(msg.Content)
+			if content == "" && len(toolLog) == 0 {
+				return "", history, nil
+			}
+			history = append(history, object{"role": "assistant", "content": content})
+			reply := content
 			if len(toolLog) > 0 {
-				reply = strings.Join(toolLog, "\n") + "\n\n" + reply
+				if reply != "" {
+					reply = strings.Join(toolLog, "\n") + "\n\n" + reply
+				} else {
+					reply = strings.Join(toolLog, "\n")
+				}
 			}
 			return reply, history, nil
 		}
@@ -431,5 +527,5 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 			})
 		}
 	}
-	return strings.Join(toolLog, "\n") + "\n\nFinished tool steps.", history, nil
+	return strings.Join(toolLog, "\n") + "\n\nFinished!", history, nil
 }

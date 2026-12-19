@@ -38,25 +38,164 @@ function renderMarkdown(md) {
   return `<p>${html}</p>`;
 }
 
-let state = { projects: [], selected: -1, messages: [], pendingChoice: null, micActive: false };
-let modalRecording = false;
-let chatRecording = false;
-let webRecorder = null;
+let state = { projects: [], selected: -1, messages: [], pendingChoice: null };
+let currentScreen = "home"; // "home" or "studio"
+let micTarget = null;
+let browserRec = null;
 
-function encodeWAV(samples, sampleRate) {
+function showToast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => t.classList.add("hidden"), 3500);
+}
+
+function setScreen(name) {
+  currentScreen = name;
+  document.getElementById("homeScreen").classList.toggle("hidden", name !== "home");
+  document.getElementById("studioScreen").classList.toggle("hidden", name !== "studio");
+  render();
+}
+
+function render() {
+  if (currentScreen === "home") {
+    renderHome();
+  } else {
+    renderStudio();
+  }
+}
+
+function renderHome() {
+  const grid = document.getElementById("gameGrid");
+  grid.innerHTML = "";
+  if (!state.projects || state.projects.length === 0) {
+    grid.innerHTML = `<p class="subtitle">No games yet. Tap <strong>New Game</strong> to create your first one!</p>`;
+    return;
+  }
+  state.projects.forEach((p, idx) => {
+    const card = document.createElement("div");
+    card.className = "game-card";
+    card.innerHTML = `
+      <div class="game-card-top">
+        <div class="game-card-title">${escapeHTML(p.name)}</div>
+        <div class="swatches">
+          <span class="swatch" style="background:${escapeHTML(p.sky || "#38bdf8")}"></span>
+          <span class="swatch" style="background:${escapeHTML(p.player || "#facc15")}"></span>
+          <span class="swatch" style="background:${escapeHTML(p.obstacle || "#ef4444")}"></span>
+        </div>
+      </div>
+      <div class="game-card-actions">
+        <button class="card-open-btn">Build</button>
+        <button class="card-play-btn">▶ Play</button>
+        <button class="card-del-btn" title="Delete game">✕</button>
+      </div>
+    `;
+    const openGame = async () => {
+      state = await api("projects/select", { index: idx });
+      setScreen("studio");
+    };
+    card.querySelector(".game-card-top").onclick = openGame;
+    card.querySelector(".card-open-btn").onclick = openGame;
+    card.querySelector(".card-play-btn").onclick = async (e) => {
+      e.stopPropagation();
+      await api("projects/select", { index: idx });
+      const res = await api("play", {});
+      if (res.error) showToast(res.error);
+      else showToast("Opening " + p.name + "...");
+    };
+    card.querySelector(".card-del-btn").onclick = async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Delete "${p.name}"?`)) return;
+      const res = await api("projects/delete", { index: idx });
+      if (res.error) showToast(res.error);
+      else {
+        state = res;
+        renderHome();
+      }
+    };
+    grid.appendChild(card);
+  });
+}
+
+function renderStudio() {
+  const active = state.projects && state.projects[state.selected];
+  document.getElementById("projectTitle").textContent = active ? active.name : "My Game";
+  document.getElementById("btnUndo").disabled = !(active && active.canUndo);
+
+  const stream = document.getElementById("chatStream");
+  stream.innerHTML = "";
+  const msgs = state.messages || [];
+  if (msgs.length === 0) {
+    const welcome = document.createElement("div");
+    welcome.className = "msg assistant";
+    welcome.innerHTML = renderMarkdown(`Hi! Let's build **${active ? active.name : "your game"}** together. Tap the microphone or type what you want to add or change!`);
+    stream.appendChild(welcome);
+  } else {
+    msgs.forEach((m) => {
+      const div = document.createElement("div");
+      div.className = "msg " + (m.role === "user" ? "user" : "assistant");
+      div.innerHTML = renderMarkdown(m.markdown);
+      stream.appendChild(div);
+    });
+  }
+  stream.scrollTop = stream.scrollHeight;
+
+  const choiceBar = document.getElementById("choiceBar");
+  choiceBar.innerHTML = "";
+  if (state.pendingChoice && state.pendingChoice.options) {
+    choiceBar.classList.remove("hidden");
+    state.pendingChoice.options.forEach((opt, i) => {
+      const btn = document.createElement("button");
+      btn.className = "choice-btn";
+      btn.textContent = opt;
+      btn.onclick = async () => {
+        state = await api("choice", { index: i });
+        renderStudio();
+      };
+      choiceBar.appendChild(btn);
+    });
+  } else {
+    choiceBar.classList.add("hidden");
+  }
+}
+
+async function sendMessage() {
+  const input = document.getElementById("chatInput");
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  state.messages = (state.messages || []).concat([
+    { role: "user", markdown: text },
+    { role: "assistant", markdown: "_Working on it..._" },
+  ]);
+  renderStudio();
+  const res = await api("chat", { text });
+  if (res.error) showToast(res.error);
+  state = res;
+  renderStudio();
+}
+
+// Browser 16kHz mono WAV capture (with WinMM fallback)
+function encodeWAV16k(chunks, sampleRate) {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const merged = new Float32Array(total);
+  let off = 0;
+  for (const c of chunks) { merged.set(c, off); off += c.length; }
   const ratio = sampleRate / 16000;
-  const outLen = Math.floor(samples.length / ratio);
+  const outLen = Math.max(1, Math.floor(merged.length / ratio));
   const pcm = new Int16Array(outLen);
   for (let i = 0; i < outLen; i++) {
-    const s = Math.max(-1, Math.min(1, samples[Math.floor(i * ratio)] || 0));
+    const s = Math.max(-1, Math.min(1, merged[Math.floor(i * ratio)] || 0));
     pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }
   const buf = new ArrayBuffer(44 + pcm.byteLength);
   const v = new DataView(buf);
-  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
-  writeStr(0, "RIFF");
+  const wStr = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  wStr(0, "RIFF");
   v.setUint32(4, 36 + pcm.byteLength, true);
-  writeStr(8, "WAVEfmt ");
+  wStr(8, "WAVEfmt ");
   v.setUint32(16, 16, true);
   v.setUint16(20, 1, true);
   v.setUint16(22, 1, true);
@@ -64,328 +203,164 @@ function encodeWAV(samples, sampleRate) {
   v.setUint32(28, 32000, true);
   v.setUint16(32, 2, true);
   v.setUint16(34, 16, true);
-  writeStr(36, "data");
+  wStr(36, "data");
   v.setUint32(40, pcm.byteLength, true);
   new Uint8Array(buf, 44).set(new Uint8Array(pcm.buffer));
   let bin = "";
   const bytes = new Uint8Array(buf);
-  for (let i = 0; i < bytes.length; i += 8192) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  }
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
   return btoa(bin);
 }
 
-async function startMic() {
-  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const src = ctx.createMediaStreamSource(stream);
-      const proc = ctx.createScriptProcessor(4096, 1, 1);
-      const chunks = [];
-      proc.onaudioprocess = (e) => {
-        chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-      };
-      src.connect(proc);
-      proc.connect(ctx.destination);
-      webRecorder = { stream, ctx, src, proc, chunks };
-      return { ok: true };
-    } catch (e) {
-      // Fallback to native mic if browser permission denied
+async function toggleMic(target) {
+  const btn = target === "new" ? document.getElementById("btnNewGameMic") : document.getElementById("btnMic");
+  if (micTarget) {
+    btn.classList.remove("recording");
+    const activeTarget = micTarget;
+    micTarget = null;
+    showToast("Listening...");
+    let res;
+    if (browserRec) {
+      const rec = browserRec;
+      browserRec = null;
+      rec.proc.disconnect();
+      rec.src.disconnect();
+      rec.stream.getTracks().forEach((t) => t.stop());
+      await rec.ctx.close();
+      const wavB64 = encodeWAV16k(rec.chunks, rec.sampleRate);
+      res = await api("transcribe", { wav: wavB64 });
+    } else {
+      res = await api("mic/stop", {});
     }
-  }
-  return api("mic/start", {});
-}
-
-async function stopMic() {
-  if (webRecorder) {
-    const { stream, ctx, src, proc, chunks } = webRecorder;
-    webRecorder = null;
-    proc.disconnect();
-    src.disconnect();
-    stream.getTracks().forEach((t) => t.stop());
-    const sampleRate = ctx.sampleRate;
-    await ctx.close();
-    const total = chunks.reduce((a, c) => a + c.length, 0);
-    const merged = new Float32Array(total);
-    let off = 0;
-    for (const c of chunks) { merged.set(c, off); off += c.length; }
-    const wavBase64 = encodeWAV(merged, sampleRate);
-    return api("transcribe", { wavBase64 });
-  }
-  return api("mic/stop", {});
-}
-
-const els = {
-  projectList: document.getElementById("projectList"),
-  activeTitle: document.getElementById("activeTitle"),
-  btnNew: document.getElementById("btnNew"),
-  btnHeroNew: document.getElementById("btnHeroNew"),
-  btnUndo: document.getElementById("btnUndo"),
-  btnUpdate: document.getElementById("btnUpdate"),
-  updateLabel: document.getElementById("updateLabel"),
-  btnPlay: document.getElementById("btnPlay"),
-  btnFullscreen: document.getElementById("btnFullscreen"),
-  emptyState: document.getElementById("emptyState"),
-  chatView: document.getElementById("chatView"),
-  messages: document.getElementById("messages"),
-  choiceBar: document.getElementById("choiceBar"),
-  statusLine: document.getElementById("statusLine"),
-  btnTalk: document.getElementById("btnTalk"),
-  talkLabel: document.getElementById("talkLabel"),
-  chatInput: document.getElementById("chatInput"),
-  btnSend: document.getElementById("btnSend"),
-  newModal: document.getElementById("newModal"),
-  newGameName: document.getElementById("newGameName"),
-  btnModalMic: document.getElementById("btnModalMic"),
-  modalMicLabel: document.getElementById("modalMicLabel"),
-  modalStatus: document.getElementById("modalStatus"),
-  btnModalCancel: document.getElementById("btnModalCancel"),
-  btnModalCreate: document.getElementById("btnModalCreate"),
-  btnSettings: document.getElementById("btnSettings"),
-  settingsModal: document.getElementById("settingsModal"),
-  openrouterKey: document.getElementById("openrouterKey"),
-  btnRevealKey: document.getElementById("btnRevealKey"),
-  settingsStatus: document.getElementById("settingsStatus"),
-  btnSettingsClose: document.getElementById("btnSettingsClose"),
-  btnSettingsSave: document.getElementById("btnSettingsSave"),
-};
-
-function render() {
-  els.projectList.innerHTML = "";
-  state.projects.forEach((p, idx) => {
-    const row = document.createElement("div");
-    row.className = "project-row";
-
-    const btn = document.createElement("button");
-    btn.className = "project-item" + (idx === state.selected ? " active" : "");
-    btn.innerHTML = `<span class="swatch" style="background:${p.current.Player}"></span><span>${escapeHTML(p.name)}</span>`;
-    btn.onclick = async () => {
-      state = await api("projects/select", { index: idx });
-      render();
-    };
-
-    const del = document.createElement("button");
-    del.className = "project-del";
-    del.title = "Delete " + p.name;
-    del.innerHTML = `<svg viewBox="0 0 24 24" class="ico"><path d="M3 6h18M8 6V4h8v2m-9 0v14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-    del.onclick = async (e) => {
-      e.stopPropagation();
-      if (!confirm(`Delete "${p.name}"?`)) return;
-      state = await api("projects/delete", { index: idx });
-      render();
-    };
-
-    row.appendChild(btn);
-    row.appendChild(del);
-    els.projectList.appendChild(row);
-  });
-
-  const active = state.selected >= 0 ? state.projects[state.selected] : null;
-  if (!active) {
-    els.activeTitle.textContent = "Welcome to Atoe";
-    els.emptyState.classList.remove("hidden");
-    els.chatView.classList.add("hidden");
-    els.btnPlay.classList.add("hidden");
-    els.btnUndo.classList.add("hidden");
+    if (res.error) {
+      showToast(res.error);
+      return;
+    }
+    const text = (res.text || "").trim();
+    if (!text) {
+      showToast("Couldn't hear anything — try again!");
+      return;
+    }
+    if (activeTarget === "new") {
+      document.getElementById("newGameName").value = text;
+    } else {
+      document.getElementById("chatInput").value = text;
+      sendMessage();
+    }
     return;
   }
 
-  els.activeTitle.textContent = active.name;
-  els.emptyState.classList.add("hidden");
-  els.chatView.classList.remove("hidden");
-  els.btnPlay.classList.remove("hidden");
-  els.btnUndo.classList.toggle("hidden", active.historyLen <= 1);
-
-  els.messages.innerHTML = "";
-  (state.messages || []).forEach((m) => {
-    const row = document.createElement("div");
-    row.className = "msg " + m.role;
-    if (m.role === "assistant") {
-      row.innerHTML = `<img src="/poepsik.png" class="msg-avatar" alt="Atoe"><div class="msg-bubble">${renderMarkdown(m.markdown)}</div>`;
-    } else {
-      row.innerHTML = `<div class="msg-bubble">${renderMarkdown(m.markdown)}</div>`;
+  micTarget = target;
+  btn.classList.add("recording");
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(4096, 1, 1);
+    const chunks = [];
+    proc.onaudioprocess = (e) => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    src.connect(proc);
+    proc.connect(ctx.destination);
+    browserRec = { stream, ctx, src, proc, chunks, sampleRate: ctx.sampleRate };
+  } catch {
+    browserRec = null;
+    const res = await api("mic/start", {});
+    if (res.error) {
+      micTarget = null;
+      btn.classList.remove("recording");
+      showToast(res.error);
     }
-    els.messages.appendChild(row);
-  });
-  els.messages.scrollTop = els.messages.scrollHeight;
-
-  if (state.pendingChoice) {
-    els.choiceBar.classList.remove("hidden");
-    els.choiceBar.innerHTML = "";
-    const actions = [
-      { label: state.pendingChoice.options[0], action: "a", cls: "btn-primary" },
-      { label: state.pendingChoice.options[1], action: "b", cls: "btn-primary" },
-      { label: "You pick!", action: "delegate", cls: "btn-ghost" },
-      { label: "Skip", action: "skip", cls: "btn-ghost" },
-    ];
-    actions.forEach((item) => {
-      const b = document.createElement("button");
-      b.className = "btn " + item.cls;
-      b.textContent = item.label;
-      b.onclick = async () => {
-        state = await api("choice", { action: item.action });
-        render();
-      };
-      els.choiceBar.appendChild(b);
-    });
-  } else {
-    els.choiceBar.classList.add("hidden");
   }
 }
 
-async function sendChat() {
-  const text = els.chatInput.value.trim();
-  if (!text) return;
-  els.chatInput.value = "";
-  els.statusLine.textContent = "Atoe is thinking…";
-  els.btnSend.disabled = true;
-  state = await api("chat", { text });
-  els.btnSend.disabled = false;
-  els.statusLine.textContent = "";
-  render();
+function toggleFullscreen() {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+  else document.exitFullscreen().catch(() => {});
 }
 
-els.btnSend.onclick = sendChat;
-els.chatInput.addEventListener("keydown", (e) => {
+// Wire up controls
+document.getElementById("btnBack").onclick = () => setScreen("home");
+document.getElementById("btnSend").onclick = sendMessage;
+document.getElementById("chatInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
-    sendChat();
+    sendMessage();
   }
 });
+document.getElementById("btnMic").onclick = () => toggleMic("chat");
+document.getElementById("btnNewGameMic").onclick = () => toggleMic("new");
 
-els.btnTalk.onclick = async () => {
-  if (!chatRecording) {
-    const res = await startMic();
-    if (res.error) {
-      els.statusLine.textContent = res.error;
-      return;
-    }
-    chatRecording = true;
-    els.btnTalk.classList.add("recording");
-    els.talkLabel.textContent = "Stop";
-    els.statusLine.textContent = "Listening (RU / NL / UK / EN)…";
-  } else {
-    chatRecording = false;
-    els.btnTalk.classList.remove("recording");
-    els.talkLabel.textContent = "Talk";
-    els.statusLine.textContent = "Recognizing speech…";
-    const res = await stopMic();
-    if (res.error) {
-      els.statusLine.textContent = res.error;
-      return;
-    }
-    els.statusLine.textContent = "";
-    if (res.text) {
-      els.chatInput.value = res.text;
-      els.chatInput.focus();
-    }
-  }
-};
-
-function openNewModal() {
-  els.newGameName.value = "";
-  els.modalStatus.textContent = "";
-  els.newModal.classList.remove("hidden");
-  els.newGameName.focus();
-}
-els.btnNew.onclick = openNewModal;
-els.btnHeroNew.onclick = openNewModal;
-els.btnModalCancel.onclick = () => els.newModal.classList.add("hidden");
-els.btnModalCreate.onclick = async () => {
-  const name = els.newGameName.value.trim();
-  els.newModal.classList.add("hidden");
-  state = await api("projects", { name });
-  render();
-};
-els.newGameName.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") els.btnModalCreate.click();
-});
-els.btnModalMic.onclick = async () => {
-  if (!modalRecording) {
-    const res = await startMic();
-    if (res.error) {
-      els.modalStatus.textContent = res.error;
-      return;
-    }
-    modalRecording = true;
-    els.btnModalMic.classList.add("recording");
-    els.modalMicLabel.textContent = "Stop";
-    els.modalStatus.textContent = "Say the game name…";
-  } else {
-    modalRecording = false;
-    els.btnModalMic.classList.remove("recording");
-    els.modalMicLabel.textContent = "Talk";
-    els.modalStatus.textContent = "Recognizing…";
-    const res = await stopMic();
-    if (res.error) {
-      els.modalStatus.textContent = res.error;
-      return;
-    }
-    els.modalStatus.textContent = "";
-    if (res.text) els.newGameName.value = res.text;
-  }
-};
-
-els.btnPlay.onclick = async () => {
+document.getElementById("btnPlay").onclick = async () => {
   const res = await api("play", {});
-  if (res.url) window.open(res.url, "_blank");
+  if (res.error) showToast(res.error);
+  else showToast("Opening your game!");
 };
-
-els.btnUndo.onclick = async () => {
+document.getElementById("btnUndo").onclick = async () => {
   state = await api("undo", {});
-  render();
+  renderStudio();
+};
+document.getElementById("btnPublish").onclick = async () => {
+  showToast("Preparing your game to share...");
+  const res = await api("publish", {});
+  if (res.error) showToast(res.error);
+  else showToast(res.message || "Ready to share!");
 };
 
-els.btnFullscreen.onclick = () => {
-  if (!document.fullscreenElement) {
-    document.documentElement.requestFullscreen?.();
-  } else {
-    document.exitFullscreen?.();
-  }
+document.getElementById("btnNewGame").onclick = () => {
+  document.getElementById("newGameName").value = "";
+  document.getElementById("newModal").classList.remove("hidden");
+  document.getElementById("newGameName").focus();
 };
-
-els.btnSettings.onclick = async () => {
-  els.settingsStatus.textContent = "";
-  const res = await api("settings/openrouter");
-  els.openrouterKey.value = res.key || "";
-  els.openrouterKey.type = "password";
-  els.settingsModal.classList.remove("hidden");
+document.getElementById("btnNewCancel").onclick = () => document.getElementById("newModal").classList.add("hidden");
+document.getElementById("btnNewCreate").onclick = async () => {
+  const name = document.getElementById("newGameName").value.trim() || "New Game";
+  document.getElementById("newModal").classList.add("hidden");
+  state = await api("projects/new", { name });
+  setScreen("studio");
 };
-els.btnSettingsClose.onclick = () => els.settingsModal.classList.add("hidden");
-els.btnRevealKey.onpointerdown = () => { els.openrouterKey.type = "text"; };
-els.btnRevealKey.onpointerup = () => { els.openrouterKey.type = "password"; };
-els.btnRevealKey.onpointerleave = () => { els.openrouterKey.type = "password"; };
-els.btnSettingsSave.onclick = async () => {
-  const res = await api("settings/openrouter", { key: els.openrouterKey.value });
-  if (res.error) {
-    els.settingsStatus.textContent = res.error;
-    return;
-  }
-  els.settingsStatus.textContent = "Saved on this device.";
-  setTimeout(() => els.settingsModal.classList.add("hidden"), 500);
-};
-
-api("state").then((s) => {
-  state = s;
-  render();
+document.getElementById("newGameName").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") document.getElementById("btnNewCreate").click();
 });
 
-api("update").then((u) => {
-  if (u && u.available) {
-    els.updateLabel.textContent = "Update to v" + u.latest;
-    els.btnUpdate.classList.remove("hidden");
-  }
-});
-
-els.btnUpdate.onclick = async () => {
-  els.btnUpdate.disabled = true;
-  els.updateLabel.textContent = "Updating…";
-  const u = await api("update/apply", {});
-  if (u && u.applied) {
-    els.updateLabel.textContent = "Updated to v" + u.latest + " — reopen Atoe";
-  } else {
-    els.btnUpdate.disabled = false;
-    els.updateLabel.textContent = u?.error ? "Update failed" : "Update";
-  }
+const openSettings = () => document.getElementById("settingsModal").classList.remove("hidden");
+document.getElementById("btnSettingsHome").onclick = openSettings;
+document.getElementById("btnSettingsStudio").onclick = openSettings;
+document.getElementById("btnSettingsCancel").onclick = () => document.getElementById("settingsModal").classList.add("hidden");
+document.getElementById("btnSettingsSave").onclick = async () => {
+  const key = document.getElementById("apiKeyInput").value.trim();
+  const res = await api("settings", { apiKey: key });
+  document.getElementById("settingsModal").classList.add("hidden");
+  showToast(res.error || "API key saved!");
 };
+
+document.getElementById("btnFullscreenHome").onclick = toggleFullscreen;
+document.getElementById("btnFullscreenStudio").onclick = toggleFullscreen;
+
+// Auto-update check
+async function checkUpdates() {
+  try {
+    const info = await api("update");
+    if (info && info.available) {
+      const btn = document.getElementById("btnUpdateHome");
+      document.getElementById("updateLabelHome").textContent = "Update v" + info.latest;
+      btn.classList.remove("hidden");
+      btn.onclick = async () => {
+        btn.disabled = true;
+        showToast("Downloading update v" + info.latest + "...");
+        const res = await api("update/apply", {});
+        if (res.error) {
+          showToast(res.error);
+          btn.disabled = false;
+        } else {
+          showToast("Updating and restarting...");
+        }
+      };
+    }
+  } catch {}
+}
+
+(async function init() {
+  state = await api("state");
+  setScreen("home");
+  checkUpdates();
+})();
