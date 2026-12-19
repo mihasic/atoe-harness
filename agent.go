@@ -459,6 +459,32 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 		}
 	}
 	history = compactHistory(history)
+
+	// Upfront language routing via typesafe/jev-latest: translate Dutch/Ukrainian/Other
+	// before calling glm-5.3-flash so we avoid a wasted failed/empty round-trip.
+	needsTranslation := false
+	if lang, cErr := classifyChoice(userText, "What language is this message written in?", []string{"English", "Russian", "Dutch", "Ukrainian", "Other"}); cErr == nil {
+		if lang == "Dutch" || lang == "Ukrainian" || lang == "Other" {
+			needsTranslation = true
+		}
+	}
+
+	if needsTranslation {
+		if enPrompt, tErr := helperTranslate(userText, "Translate this game-development request into clear English. Return ONLY the English translation."); tErr == nil && enPrompt != "" {
+			trHistory := append(append([]object{}, history...), object{"role": "user", "content": enPrompt})
+			reply, newHistory, err := runAgentLoop(workspace, trHistory)
+			if err == nil {
+				if strings.TrimSpace(reply) == "" {
+					reply = "Done! Press Play to try your game."
+				}
+				if localized, lErr := helperTranslate(reply, "Translate this short friendly game-builder reply into the same language as this user message: "+userText+"\nKeep Markdown formatting. Return ONLY the translated reply."); lErr == nil && localized != "" {
+					reply = localized
+				}
+				return reply, newHistory, nil
+			}
+		}
+	}
+
 	history = append(history, object{"role": "user", "content": userText})
 
 	reply, newHistory, err := runAgentLoop(workspace, history)

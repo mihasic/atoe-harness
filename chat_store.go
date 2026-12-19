@@ -85,11 +85,15 @@ func maintainSessionAsync(workspace string, msgs []chatMessage, lastUser, lastAs
 			}
 		}
 
-		// 2. Background auto-memorization (extract durable preferences/facts)
-		turnText := "Existing memory:\n" + sess.Memory + "\n\nLatest turn:\nUser: " + lastUser + "\nAssistant: " + lastAssistant
-		if mem, err := helperTranslate(turnText,
-			"Extract any NEW durable facts, user preferences, or game rules from the latest turn. If nothing new needs to be remembered, reply with EXACTLY: NO_CHANGE. Otherwise return the updated concise bullet-point memory."); err == nil && mem != "" && !strings.Contains(mem, "NO_CHANGE") {
-			sess.Memory = mem
+		// 2. Background auto-memorization gated by typesafe/jev-latest
+		turnText := "User: " + lastUser + "\nAssistant: " + lastAssistant
+		shouldMemorize, cErr := classifyYesNo(turnText, "Does this turn contain a new durable user preference, game rule, or design decision worth remembering?")
+		if cErr != nil || shouldMemorize {
+			memInput := "Existing memory:\n" + sess.Memory + "\n\nLatest turn:\n" + turnText
+			if mem, err := helperTranslate(memInput,
+				"Extract any NEW durable facts, user preferences, or game rules from the latest turn. If nothing new needs to be remembered, reply with EXACTLY: NO_CHANGE. Otherwise return the updated concise bullet-point memory."); err == nil && mem != "" && !strings.Contains(mem, "NO_CHANGE") {
+				sess.Memory = mem
+			}
 		}
 
 		// 3. Conditional memory refactoring (compaction & consolidation) ONLY if memory changed

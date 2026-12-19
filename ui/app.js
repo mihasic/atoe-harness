@@ -485,51 +485,58 @@ document.addEventListener("keydown", (e) => {
 document.getElementById("btnFullscreenHome").onclick = toggleFullscreen;
 document.getElementById("btnFullscreenStudio").onclick = toggleFullscreen;
 
-// Auto-update check (on startup, every 5 min, and on manual click)
+// Auto-update check (on startup, every 5 min, and on manual click — icon-only in Home & Studio)
 let latestUpdate = null;
+const updateButtons = () => [
+  document.getElementById("btnUpdateHome"),
+  document.getElementById("btnUpdateStudio"),
+].filter(Boolean);
 
 async function checkUpdates(manual = false, forceFresh = false) {
-  const btn = document.getElementById("btnUpdateHome");
-  const label = document.getElementById("updateLabelHome");
+  const btns = updateButtons();
   try {
     if (manual) {
-      btn.disabled = true;
-      label.textContent = "Checking...";
+      btns.forEach((b) => { b.disabled = true; b.title = "Checking for updates..."; });
     }
     const info = await api(manual || forceFresh ? "update?fresh=1" : "update");
     latestUpdate = info;
     if (info && info.available) {
-      btn.classList.add("update-btn");
-      label.textContent = "Update v" + info.latest;
-      if (manual) showToast("Update v" + info.latest + " is available! Click again to install.");
+      btns.forEach((b) => {
+        b.classList.add("update-btn");
+        b.title = "Update available: v" + info.latest + " (click to install)";
+      });
+      if (manual) showToast("Update v" + info.latest + " is available! Click the update icon to install.");
     } else {
-      btn.classList.remove("update-btn");
-      label.textContent = "Updates";
+      btns.forEach((b) => {
+        b.classList.remove("update-btn");
+        b.title = "Check for updates (v" + (info && info.current ? info.current : "?") + ")";
+      });
       if (manual) showToast("You're up to date (v" + (info && info.current ? info.current : "?") + ")");
     }
   } catch {
     if (manual) showToast("Could not check for updates.");
   } finally {
-    btn.disabled = false;
+    btns.forEach((b) => { b.disabled = false; });
   }
 }
 
-document.getElementById("btnUpdateHome").onclick = async () => {
-  const btn = document.getElementById("btnUpdateHome");
+async function handleUpdateClick() {
+  const btns = updateButtons();
   if (latestUpdate && latestUpdate.available) {
-    btn.disabled = true;
+    btns.forEach((b) => { b.disabled = true; });
     showToast("Downloading update v" + latestUpdate.latest + "...");
     const res = await api("update/apply", {});
     if (res.error) {
       showToast(res.error);
-      btn.disabled = false;
+      btns.forEach((b) => { b.disabled = false; });
     } else {
       showToast("Updating and restarting...");
     }
   } else {
     await checkUpdates(true);
   }
-};
+}
+updateButtons().forEach((b) => { b.onclick = handleUpdateClick; });
 
 (async function init() {
   state = await api("state");

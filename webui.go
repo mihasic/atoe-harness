@@ -418,8 +418,41 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		hist := append([]object(nil), s.agentHistory[idx]...)
 		s.chatLog[idx] = append(s.chatLog[idx], chatMessage{Role: "user", Markdown: text})
 
+		// Fast path: if no custom workspace code exists yet, ask typesafe/jev-latest
+		// whether this is a simple starter-game tweak (color/speed/lanes/shape) vs full coding agent.
+		hasCustomCode := false
+		for _, f := range []string{"index.html", "package.json", "dist/index.html"} {
+			if _, stErr := os.Stat(filepath.Join(ws, f)); stErr == nil {
+				hasCustomCode = true
+				break
+			}
+		}
+		curGame := library[idx].current()
+
 		s.mu.Unlock()
-		reply, nextHist, err := runAgentTurn(ws, projName, hist, text)
+		var reply string
+		var nextHist []object
+		var err error
+		if !hasCustomCode {
+			if route, cErr := classifyChoice(text, "Is this a simple 3D dodge game setting tweak (colors, speed, lanes, spacing, shape) or a full coding/repo/feature task?", []string{"simple_tweak", "full_agent"}); cErr == nil && route == "simple_tweak" {
+				prop, q, eErr := editWithMemory(curGame, text, "{}")
+				if eErr == nil && q == nil && prop.Game != curGame {
+					s.mu.Lock()
+					library[idx] = library[idx].add(prop.Game)
+					_ = save(path, library)
+					reply = formatGameMarkdown(prop.Game, curGame)
+					s.chatLog[idx] = append(s.chatLog[idx], chatMessage{Role: "assistant", Markdown: reply})
+					snapshotMsgs := append([]chatMessage(nil), s.chatLog[idx]...)
+					sess := loadSession(ws)
+					sess.Messages = snapshotMsgs
+					saveSession(ws, sess)
+					maintainSessionAsync(ws, snapshotMsgs, text, reply)
+					writeJSON(w, s.statePayload())
+					return
+				}
+			}
+		}
+		reply, nextHist, err = runAgentTurn(ws, projName, hist, text)
 		s.mu.Lock()
 
 		if err != nil {
