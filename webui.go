@@ -427,14 +427,21 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		writeJSON(w, s.statePayload())
 
 	case "undo":
-		if selected >= 0 && len(library[selected].History) > 1 {
-			library[selected].History = library[selected].History[:len(library[selected].History)-1]
-			pending = nil
-			_ = save(path, library)
-			s.chatLog[selected] = append(s.chatLog[selected], chatMessage{
-				Role:     "assistant",
-				Markdown: "Undid the last change.",
-			})
+		if selected >= 0 && selected < len(library) {
+			ws := projectWorkspace(library[selected].Name)
+			reverted := revertLastWorkspaceCommit(ws)
+			if len(library[selected].History) > 1 {
+				library[selected].History = library[selected].History[:len(library[selected].History)-1]
+				pending = nil
+				_ = save(path, library)
+				reverted = true
+			}
+			if reverted {
+				s.chatLog[selected] = append(s.chatLog[selected], chatMessage{
+					Role:     "assistant",
+					Markdown: "Undid the last change.",
+				})
+			}
 		}
 		writeJSON(w, s.statePayload())
 
@@ -542,7 +549,11 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 				}
 			}
 		}
+		ensureWorkspaceGit(ws)
 		reply, nextHist, err = runAgentTurn(ws, projName, hist, text)
+		if err == nil {
+			autoCommitWorkspace(ws, text)
+		}
 		s.mu.Lock()
 
 		if err != nil {

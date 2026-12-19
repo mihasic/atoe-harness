@@ -588,6 +588,7 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 				"- Build fun, polished, multi-file web/3D games (Three.js, Canvas, WebAudio, TypeScript/Vite, npm packages, levels, menus, particles, physics).\n"+
 				"- Every game MUST be playable without a mouse: pair arrow keys with WASD, support touch and touchpad input, provide large on-screen controls, and include start/retry/menus in keyboard & touch coverage.\n"+
 				"- When asked to clone, fork, or download a GitHub repo (e.g. mihasic/poepsik-stars), use clone_github_repo right away, install dependencies, and continue building.\n"+
+				"- This game workspace is a Git repository and Atoe automatically commits after every applied change. You can use `git log --oneline -n 10`, `git diff`, or `git revert` / `git checkout` via `run_command` whenever the user asks to undo, revert, or inspect previous changes.\n"+
 				"- If a project uses a build step (e.g. Vite), run `npm run build` so `dist/index.html` is ready for the Play button.\n"+
 				"- For Dutch, Ukrainian, Russian, or any non-English translation or game UI text, ALWAYS call the `translate_text` tool instead of guessing translations yourself.\n"+
 				"- Speak warmly and simply like a helpful creative partner for a kid. Avoid technical jargon unless asked. Always reply in the EXACT same language the user used (Dutch, Russian, Ukrainian, or English).\n"+
