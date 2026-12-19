@@ -112,11 +112,13 @@
   <div id="settingsModal" class="modal hidden">
     <div class="modal-card">
       <h3>Settings</h3>
-      <p>OpenRouter API key (stored securely on this computer).</p>
+      <p>OpenRouter API key (for AI &amp; voice, stored securely on this computer).</p>
       <input id="apiKeyInput" type="password" placeholder="sk-or-v1-..." autocomplete="off">
+      <p id="githubStatus">GitHub account (for auto-publishing games to GitHub Pages — token with <code>repo</code> &amp; <code>workflow</code> scopes).</p>
+      <input id="githubTokenInput" type="password" placeholder="ghp_... or github_pat_..." autocomplete="off">
       <div class="modal-actions">
         <button id="btnSettingsCancel" class="btn-secondary">Close</button>
-        <button id="btnSettingsSave" class="btn-primary">Save Key</button>
+        <button id="btnSettingsSave" class="btn-primary">Save</button>
       </div>
     </div>
   </div>

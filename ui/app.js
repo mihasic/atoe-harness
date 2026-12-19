@@ -316,10 +316,15 @@ document.getElementById("btnUndo").onclick = async () => {
   renderStudio();
 };
 document.getElementById("btnPublish").onclick = async () => {
-  showToast("Preparing your game to share...");
+  showToast("Publishing your game...");
   const res = await api("publish", {});
-  if (res.error) showToast(res.error);
-  else showToast(res.message || "Ready to share!");
+  if (res.error) {
+    showToast(res.error);
+  } else {
+    showToast(res.message || "Published!");
+    state = await api("state");
+    renderStudio();
+  }
 };
 
 document.getElementById("btnNewGame").onclick = () => {
@@ -339,6 +344,12 @@ document.getElementById("newGameName").addEventListener("keydown", (e) => {
 });
 
 const openSettings = () => {
+  const ghStatus = document.getElementById("githubStatus");
+  if (ghStatus) {
+    ghStatus.innerHTML = state.githubConnected
+      ? "GitHub account: <strong>Connected</strong> (paste a new token to replace)."
+      : "GitHub account (for auto-publishing games to GitHub Pages — token with <code>repo</code> &amp; <code>workflow</code> scopes).";
+  }
   document.getElementById("settingsModal").classList.remove("hidden");
   document.getElementById("apiKeyInput").focus();
 };
@@ -347,11 +358,22 @@ document.getElementById("btnSettingsStudio").onclick = openSettings;
 document.getElementById("btnSettingsCancel").onclick = () => document.getElementById("settingsModal").classList.add("hidden");
 document.getElementById("btnSettingsSave").onclick = async () => {
   const key = document.getElementById("apiKeyInput").value.trim();
-  const res = await api("settings", { apiKey: key });
+  const gh = document.getElementById("githubTokenInput").value.trim();
+  const res = await api("settings", { apiKey: key, githubToken: gh });
+  if (res.error) {
+    showToast(res.error);
+    return;
+  }
+  document.getElementById("apiKeyInput").value = "";
+  document.getElementById("githubTokenInput").value = "";
+  state.githubConnected = !!res.githubConnected;
   document.getElementById("settingsModal").classList.add("hidden");
-  showToast(res.error || "API key saved!");
+  showToast("Settings saved!");
 };
 document.getElementById("apiKeyInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") document.getElementById("btnSettingsSave").click();
+});
+document.getElementById("githubTokenInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter") document.getElementById("btnSettingsSave").click();
 });
 

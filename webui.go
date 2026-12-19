@@ -466,10 +466,15 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 
 	case "transcribe":
 		var req struct {
+			Wav       string `json:"wav"`
 			WavBase64 string `json:"wavBase64"`
 		}
 		_ = json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&req)
-		wav, err := base64.StdEncoding.DecodeString(req.WavBase64)
+		rawB64 := req.WavBase64
+		if rawB64 == "" {
+			rawB64 = req.Wav
+		}
+		wav, err := base64.StdEncoding.DecodeString(rawB64)
 		if err != nil || len(wav) <= 44 {
 			writeJSON(w, map[string]any{"error": "No audio captured from microphone."})
 			return
@@ -515,24 +520,90 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		}
 		writeJSON(w, map[string]any{"text": text})
 
-	case "settings/openrouter":
+	case "settings", "settings/openrouter":
 		if r.Method == "GET" {
-			writeJSON(w, map[string]any{"key": loadCredential("OpenRouter")})
+			writeJSON(w, map[string]any{
+				"key":             loadCredential("OpenRouter"),
+				"githubConnected": loadCredential("GitHub") != "",
+			})
 			return
 		}
-		var req struct{ Key string }
+		var req struct {
+			Key         string `json:"key"`
+			APIKey      string `json:"apiKey"`
+			GitHubToken string `json:"githubToken"`
+		}
 		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
 		val := strings.TrimSpace(req.Key)
-		if val != "" && !keyPattern.MatchString(val) {
-			writeJSON(w, map[string]any{"error": "Incomplete OpenRouter key."})
+		if val == "" {
+			val = strings.TrimSpace(req.APIKey)
+		}
+		if val != "" {
+			if !keyPattern.MatchString(val) {
+				writeJSON(w, map[string]any{"error": "Incomplete OpenRouter key."})
+				return
+			}
+			if !storeCredential("OpenRouter", val) {
+				writeJSON(w, map[string]any{"error": "Unable to save OpenRouter key in secure storage."})
+				return
+			}
+			apiKey = val
+		}
+		ghTok := strings.TrimSpace(req.GitHubToken)
+		if ghTok != "" {
+			if !storeCredential("GitHub", ghTok) {
+				writeJSON(w, map[string]any{"error": "Unable to save GitHub token in secure storage."})
+				return
+			}
+		}
+		writeJSON(w, map[string]any{
+			"ok":               true,
+			"hasOpenRouterKey": loadCredential("OpenRouter") != "",
+			"githubConnected":  loadCredential("GitHub") != "",
+		})
+
+	case "publish":
+		if selected < 0 {
+			writeJSON(w, map[string]any{"error": "Open a game first."})
 			return
 		}
-		if !storeCredential("OpenRouter", val) {
-			writeJSON(w, map[string]any{"error": "Unable to save key in secure storage."})
+		ghTok := loadCredential("GitHub")
+		if ghTok == "" {
+			writeJSON(w, map[string]any{"error": "Connect your GitHub account in Settings first to share games online."})
 			return
 		}
-		apiKey = val
-		writeJSON(w, map[string]any{"ok": true, "hasOpenRouterKey": val != ""})
+		idx := selected
+		proj := library[idx]
+		if proj.Remote.Repo == "" {
+			proj.Remote.Repo = newRepo()
+			library[idx].Remote = proj.Remote
+			_ = save(path, library)
+		}
+		p := publisher{token: ghTok}
+		s.mu.Unlock()
+		owner, err := p.owner()
+		if err == nil {
+			err = p.push(owner, proj.Remote, proj.current(), func(next Remote) error {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if idx < len(library) {
+					library[idx].Remote = next
+					return save(path, library)
+				}
+				return nil
+			})
+		}
+		s.mu.Lock()
+		if err != nil {
+			writeJSON(w, map[string]any{"error": err.Error()})
+			return
+		}
+		liveURL := "https://" + owner + ".github.io/" + proj.Remote.Repo + "/"
+		s.chatLog[idx] = append(s.chatLog[idx], chatMessage{
+			Role:     "assistant",
+			Markdown: fmt.Sprintf("Published **%s**! Your game will be live in about 1 minute at:\n\n%s", proj.Name, liveURL),
+		})
+		writeJSON(w, map[string]any{"url": liveURL, "message": "Published! Live at " + liveURL})
 
 	case "update":
 		updateMu.Lock()
