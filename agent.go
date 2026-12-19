@@ -1,0 +1,399 @@
+//go:build darwin || windows
+
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+const agentModel = "google/gemini-2.5-flash"
+
+type toolCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+func projectWorkspace(projectName string) string {
+	base := os.TempDir()
+	if dir, err := os.UserCacheDir(); err == nil && dir != "" {
+		base = filepath.Join(dir, "Atoe", "workspaces")
+	} else if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		base = filepath.Join(dir, "Atoe", "workspaces")
+	}
+	safe := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, strings.TrimSpace(projectName))
+	safe = strings.Trim(safe, "-")
+	if safe == "" {
+		safe = "project"
+	}
+	dir := filepath.Join(base, safe)
+	_ = os.MkdirAll(dir, 0700)
+	return dir
+}
+
+func agentTools() []object {
+	return []object{
+		{
+			"type": "function",
+			"function": object{
+				"name":        "run_command",
+				"description": "Execute any shell/PowerShell/cmd/node/npm/git command in the workspace. Bundled node and npm are on PATH. Use PowerShell on Windows or sh on macOS/Linux. Can run scripts, install packages, run git, fetch web data, etc.",
+				"parameters": object{
+					"type": "object",
+					"properties": object{
+						"command": object{"type": "string", "description": "The command or script to execute"},
+						"cwd":     object{"type": "string", "description": "Optional working directory (defaults to project workspace)"},
+					},
+					"required": []string{"command"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": object{
+				"name":        "read_file",
+				"description": "Read the contents of a file.",
+				"parameters": object{
+					"type": "object",
+					"properties": object{
+						"path": object{"type": "string", "description": "Path to file (relative to workspace or absolute)"},
+					},
+					"required": []string{"path"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": object{
+				"name":        "write_file",
+				"description": "Create or overwrite a file with the given content.",
+				"parameters": object{
+					"type": "object",
+					"properties": object{
+						"path":    object{"type": "string", "description": "Path to file (relative to workspace or absolute)"},
+						"content": object{"type": "string", "description": "Full file content"},
+					},
+					"required": []string{"path", "content"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": object{
+				"name":        "list_dir",
+				"description": "List files and subdirectories in a directory.",
+				"parameters": object{
+					"type": "object",
+					"properties": object{
+						"path": object{"type": "string", "description": "Directory path (defaults to workspace root)"},
+					},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": object{
+				"name":        "clone_github_repo",
+				"description": "Clone or download a public GitHub repository (e.g. 'mihasic/poepsik-stars') into the workspace. Uses git clone if git is installed, otherwise downloads and extracts the GitHub zipball automatically without needing admin rights.",
+				"parameters": object{
+					"type": "object",
+					"properties": object{
+						"repo":   object{"type": "string", "description": "GitHub repository in 'owner/name' format or full URL"},
+						"target": object{"type": "string", "description": "Optional subdirectory name inside workspace (defaults to workspace root)"},
+					},
+					"required": []string{"repo"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": object{
+				"name":        "web_fetch",
+				"description": "Fetch content from a web URL (HTTP GET) and return the response text.",
+				"parameters": object{
+					"type": "object",
+					"properties": object{
+						"url": object{"type": "string", "description": "HTTP/HTTPS URL to fetch"},
+					},
+					"required": []string{"url"},
+				},
+			},
+		},
+	}
+}
+
+func resolvePath(workspace, p string) string {
+	if p == "" {
+		return workspace
+	}
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(workspace, p)
+}
+
+func agentEnv() []string {
+	env := os.Environ()
+	var extraPaths []string
+	if rt, err := ensureBundledRuntime(); err == nil && rt != "" {
+		extraPaths = append(extraPaths, rt)
+	}
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		gitCmd := filepath.Join(cacheDir, "Atoe", "git", "cmd")
+		if _, err := os.Stat(gitCmd); err == nil {
+			extraPaths = append(extraPaths, gitCmd)
+		}
+	}
+	if len(extraPaths) == 0 {
+		return env
+	}
+	prefix := strings.Join(extraPaths, string(os.PathListSeparator))
+	for i, kv := range env {
+		if strings.HasPrefix(strings.ToUpper(kv), "PATH=") {
+			idx := strings.IndexByte(kv, '=')
+			env[i] = kv[:idx+1] + prefix + string(os.PathListSeparator) + kv[idx+1:]
+			return env
+		}
+	}
+	return append(env, "PATH="+prefix)
+}
+
+func execShellCommand(workspace, command, cwd string) string {
+	dir := resolvePath(workspace, cwd)
+	_ = os.MkdirAll(dir, 0700)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		shell := "powershell.exe"
+		if p, err := exec.LookPath("pwsh.exe"); err == nil {
+			shell = p
+		}
+		cmd = exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-Command", command)
+	} else {
+		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", command)
+	}
+	cmd.Dir = dir
+	cmd.Env = agentEnv()
+	out, err := cmd.CombinedOutput()
+	res := string(out)
+	if len(res) > 16000 {
+		res = res[:8000] + "\n... [truncated] ...\n" + res[len(res)-8000:]
+	}
+	if err != nil {
+		return fmt.Sprintf("exit error: %v\n%s", err, res)
+	}
+	if strings.TrimSpace(res) == "" {
+		return "(command succeeded with no output)"
+	}
+	return res
+}
+
+func cloneGitHubRepo(workspace, repo, target string) string {
+	repo = strings.TrimSpace(repo)
+	repo = strings.TrimPrefix(repo, "https://github.com/")
+	repo = strings.TrimPrefix(repo, "http://github.com/")
+	repo = strings.TrimSuffix(repo, ".git")
+	repo = strings.Trim(repo, "/")
+	if !strings.Contains(repo, "/") {
+		return "error: repo must be in owner/name format (e.g. mihasic/poepsik-stars)"
+	}
+	dest := resolvePath(workspace, target)
+	_ = os.MkdirAll(dest, 0700)
+
+	// Try git clone if git is installed and dest is empty
+	if gitPath, err := exec.LookPath("git"); err == nil {
+		entries, _ := os.ReadDir(dest)
+		if len(entries) == 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, gitPath, "clone", "https://github.com/"+repo+".git", ".")
+			cmd.Dir = dest
+			cmd.Env = agentEnv()
+			if out, err := cmd.CombinedOutput(); err == nil {
+				return fmt.Sprintf("Cloned %s into %s via git.\n%s", repo, dest, string(out))
+			}
+		}
+	}
+
+	// Fallback: download GitHub zipball directly (no git or admin rights needed)
+	req, err := http.NewRequest("GET", "https://api.github.com/repos/"+repo+"/zipball", nil)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	req.Header.Set("User-Agent", "Atoe/"+appVersion())
+	res, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
+	if err != nil {
+		return "error downloading repo: " + err.Error()
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return fmt.Sprintf("error: GitHub returned %s for %s", res.Status, repo)
+	}
+	zipData, err := io.ReadAll(io.LimitReader(res.Body, 150<<20))
+	if err != nil {
+		return "error reading archive: " + err.Error()
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
+	if err != nil {
+		return "error opening zip: " + err.Error()
+	}
+	var prefix string
+	if len(zr.File) > 0 {
+		if i := strings.IndexByte(zr.File[0].Name, '/'); i > 0 {
+			prefix = zr.File[0].Name[:i+1]
+		}
+	}
+	if err := extractZip(zipData, dest, prefix); err != nil {
+		return "error extracting archive: " + err.Error()
+	}
+	return fmt.Sprintf("Downloaded and extracted %s into %s (%d entries).", repo, dest, len(zr.File))
+}
+
+func executeTool(workspace, name, rawArgs string) string {
+	var args map[string]string
+	_ = json.Unmarshal([]byte(rawArgs), &args)
+
+	switch name {
+	case "run_command":
+		return execShellCommand(workspace, args["command"], args["cwd"])
+	case "read_file":
+		p := resolvePath(workspace, args["path"])
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		if len(b) > 24000 {
+			return string(b[:24000]) + "\n... [truncated]"
+		}
+		return string(b)
+	case "write_file":
+		p := resolvePath(workspace, args["path"])
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			return "error: " + err.Error()
+		}
+		if err := os.WriteFile(p, []byte(args["content"]), 0600); err != nil {
+			return "error: " + err.Error()
+		}
+		return "Wrote " + p
+	case "list_dir":
+		p := resolvePath(workspace, args["path"])
+		entries, err := os.ReadDir(p)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		var lines []string
+		for _, e := range entries {
+			suffix := ""
+			if e.IsDir() {
+				suffix = "/"
+			}
+			lines = append(lines, e.Name()+suffix)
+		}
+		return strings.Join(lines, "\n")
+	case "clone_github_repo":
+		return cloneGitHubRepo(workspace, args["repo"], args["target"])
+	case "web_fetch":
+		req, err := http.NewRequest("GET", args["url"], nil)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		req.Header.Set("User-Agent", "Atoe/"+appVersion())
+		res, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 24000))
+		return fmt.Sprintf("HTTP %s\n%s", res.Status, string(b))
+	default:
+		return "unknown tool: " + name
+	}
+}
+
+func runAgentTurn(workspace, projectName string, history []object, userText string) (string, []object, error) {
+	if len(history) == 0 {
+		sysPrompt := fmt.Sprintf(
+			"You are Atoe, a capable coding and game-development assistant (like Codex / Pi / Antigravity) running on %s/%s.\n"+
+				"Active project: %s\nWorkspace directory: %s\n\n"+
+				"You have full access to tools: run_command (PowerShell/shell with bundled Node.js & npm on PATH), read_file, write_file, list_dir, clone_github_repo, and web_fetch.\n"+
+				"- When asked to clone, fork, or download a GitHub repo (e.g. mihasic/poepsik-stars), use clone_github_repo right away.\n"+
+				"- You can install portable git, npm packages, run node scripts, build/test games, and edit code in the workspace without needing admin rights.\n"+
+				"- Reply in clear, helpful Markdown in the same language the user used (Russian, Dutch, Ukrainian, or English).",
+			runtime.GOOS, runtime.GOARCH, projectName, workspace,
+		)
+		history = append(history, object{"role": "system", "content": sysPrompt})
+	}
+	history = append(history, object{"role": "user", "content": userText})
+
+	var toolLog []string
+	for step := 0; step < 15; step++ {
+		var out struct {
+			Choices []struct {
+				Message struct {
+					Content   string     `json:"content"`
+					ToolCalls []toolCall `json:"tool_calls"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		err := post("chat/completions", object{
+			"model":      agentModel,
+			"max_tokens": 4096,
+			"messages":   history,
+			"tools":      agentTools(),
+		}, &out)
+		if err != nil {
+			return "", history, err
+		}
+		if len(out.Choices) == 0 {
+			return "", history, errors.New("empty model response")
+		}
+		msg := out.Choices[0].Message
+		if len(msg.ToolCalls) == 0 {
+			history = append(history, object{"role": "assistant", "content": msg.Content})
+			reply := msg.Content
+			if len(toolLog) > 0 {
+				reply = strings.Join(toolLog, "\n") + "\n\n" + reply
+			}
+			return reply, history, nil
+		}
+
+		history = append(history, object{
+			"role":       "assistant",
+			"content":    msg.Content,
+			"tool_calls": msg.ToolCalls,
+		})
+		for _, tc := range msg.ToolCalls {
+			toolLog = append(toolLog, fmt.Sprintf("- Ran `%s`", tc.Function.Name))
+			result := executeTool(workspace, tc.Function.Name, tc.Function.Arguments)
+			history = append(history, object{
+				"role":         "tool",
+				"tool_call_id": tc.ID,
+				"content":      result,
+			})
+		}
+	}
+	return strings.Join(toolLog, "\n") + "\n\nFinished tool steps.", history, nil
+}

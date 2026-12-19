@@ -11,6 +11,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -25,12 +27,13 @@ type chatMessage struct {
 }
 
 type studioServer struct {
-	mu          sync.Mutex
-	url         string
-	stop        func()
-	chatLog     map[int][]chatMessage
-	previewStop func()
-	micActive   bool
+	mu           sync.Mutex
+	url          string
+	stop         func()
+	chatLog      map[int][]chatMessage
+	agentHistory map[int][]object
+	previewStop  func()
+	micActive    bool
 }
 
 func newStudioServer() (*studioServer, error) {
@@ -40,7 +43,8 @@ func newStudioServer() (*studioServer, error) {
 	}
 	token := rand.Text()
 	s := &studioServer{
-		chatLog: map[int][]chatMessage{},
+		chatLog:      map[int][]chatMessage{},
+		agentHistory: map[int][]object{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +111,19 @@ func bytesReplaceToken(b []byte, token string) []byte {
 	return []byte(strings.ReplaceAll(string(b), "__ATOE_TOKEN__", token))
 }
 
+func previewDir(dir string) (string, func(), error) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	srv := &http.Server{
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler:           http.FileServer(http.Dir(dir)),
+	}
+	go srv.Serve(ln)
+	return "http://" + ln.Addr().String() + "/", func() { srv.Close() }, nil
+}
+
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
@@ -134,7 +151,7 @@ func (s *studioServer) statePayload() map[string]any {
 		if len(msgs) == 0 {
 			msgs = []chatMessage{{
 				Role:     "assistant",
-				Markdown: fmt.Sprintf("### %s\nTell me how you want to change your game — type or press **Talk** in Russian, Dutch, Ukrainian, or English!\n\n- **Colors**: sky, player, obstacles\n- **Shape**: `ship`, `ball`, or `cube`\n- **Gameplay**: speed (`4–30`), lanes (`3–9`), spacing (`6–20`)", library[selected].Name),
+				Markdown: fmt.Sprintf("### %s\nTell me what to build or change — type or press **Talk** in Russian, Dutch, Ukrainian, or English!\n\n- Clone or continue a GitHub repo (e.g. `mihasic/poepsik-stars`)\n- Run Node, npm, PowerShell, or scripts in your workspace\n- Edit game files, test, and press **Play**", library[selected].Name),
 			}}
 			s.chatLog[selected] = msgs
 		}
@@ -239,6 +256,17 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 			s.previewStop()
 			s.previewStop = nil
 		}
+		ws := projectWorkspace(library[selected].Name)
+		if _, err := os.Stat(filepath.Join(ws, "index.html")); err == nil {
+			url, stop, err := previewDir(ws)
+			if err != nil {
+				writeJSON(w, map[string]any{"error": err.Error()})
+				return
+			}
+			s.previewStop = stop
+			writeJSON(w, map[string]any{"url": url})
+			return
+		}
 		url, stop, err := preview(library[selected].current())
 		if err != nil {
 			writeJSON(w, map[string]any{"error": err.Error()})
@@ -259,38 +287,32 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		if key == "" {
 			s.chatLog[selected] = append(s.chatLog[selected],
 				chatMessage{Role: "user", Markdown: text},
-				chatMessage{Role: "assistant", Markdown: "Add your **OpenRouter key** in **Settings** first so I can edit your game."},
+				chatMessage{Role: "assistant", Markdown: "Add your **OpenRouter key** in **Settings** first so Atoe can run tools and edit your project."},
 			)
 			writeJSON(w, s.statePayload())
 			return
 		}
 		apiKey = key
-		s.chatLog[selected] = append(s.chatLog[selected], chatMessage{Role: "user", Markdown: text})
-		cur := library[selected].current()
-		hints := memories.context(selected)
+		idx := selected
+		projName := library[idx].Name
+		ws := projectWorkspace(projName)
+		hist := append([]object(nil), s.agentHistory[idx]...)
+		s.chatLog[idx] = append(s.chatLog[idx], chatMessage{Role: "user", Markdown: text})
 
 		s.mu.Unlock()
-		proposal, q, err := editWithMemory(cur, text, hints)
+		reply, nextHist, err := runAgentTurn(ws, projName, hist, text)
 		s.mu.Lock()
 
 		if err != nil {
-			msg := "I couldn't apply that change. Try describing a color, shape, speed, or lane count."
-			if err == ignoredIdea {
-				msg = "I didn't catch a game idea there. Try again!"
-			}
-			s.chatLog[selected] = append(s.chatLog[selected], chatMessage{Role: "assistant", Markdown: msg})
-		} else if q != nil {
-			pending = q
-			s.chatLog[selected] = append(s.chatLog[selected], chatMessage{
+			s.chatLog[idx] = append(s.chatLog[idx], chatMessage{
 				Role:     "assistant",
-				Markdown: fmt.Sprintf("**%s**\n\nPick an option below, or let me decide!", q.prompt),
+				Markdown: fmt.Sprintf("Error: `%s`", err.Error()),
 			})
 		} else {
-			library[selected] = library[selected].add(proposal.Game)
-			_ = save(path, library)
-			s.chatLog[selected] = append(s.chatLog[selected], chatMessage{
+			s.agentHistory[idx] = nextHist
+			s.chatLog[idx] = append(s.chatLog[idx], chatMessage{
 				Role:     "assistant",
-				Markdown: formatGameMarkdown(proposal.Game, cur),
+				Markdown: reply,
 			})
 		}
 		writeJSON(w, s.statePayload())
