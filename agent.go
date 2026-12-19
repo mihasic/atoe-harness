@@ -162,6 +162,20 @@ func agentTools() []object {
 		{
 			"type": "function",
 			"function": object{
+				"name":        "search_files",
+				"description": "Search for a text pattern (case-insensitive) across all source files in the workspace (skips node_modules, dist, .git). Returns matching file:line:text entries.",
+				"parameters": object{
+					"type": "object",
+					"properties": object{
+						"query": object{"type": "string", "description": "Text or substring to search for"},
+					},
+					"required": []string{"query"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": object{
 				"name":        "translate_text",
 				"description": "Translate text accurately and naturally between languages (especially Dutch, Ukrainian, Russian, English). ALWAYS use this tool whenever you need to understand a non-English request, localize game UI text, or write a natural reply in Dutch, Ukrainian, or Russian.",
 				"parameters": object{
@@ -310,7 +324,14 @@ func cloneGitHubRepo(workspace, repo, target string) string {
 
 func executeTool(workspace, name, rawArgs string) string {
 	var args map[string]string
-	_ = json.Unmarshal([]byte(rawArgs), &args)
+	if strings.TrimSpace(rawArgs) != "" {
+		if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+			return "error: invalid tool JSON arguments (" + err.Error() + "). Use smaller targeted edit_file calls instead of rewriting huge files."
+		}
+	}
+	if args == nil {
+		args = map[string]string{}
+	}
 
 	switch name {
 	case "run_command":
@@ -379,6 +400,49 @@ func executeTool(workspace, name, rawArgs string) string {
 		defer res.Body.Close()
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 24000))
 		return fmt.Sprintf("HTTP %s\n%s", res.Status, string(b))
+	case "search_files":
+		q := strings.ToLower(strings.TrimSpace(args["query"]))
+		if q == "" {
+			return "error: empty query"
+		}
+		var matches []string
+		_ = filepath.WalkDir(workspace, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				switch d.Name() {
+				case "node_modules", "dist", "build", ".git", ".atoe":
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil || info.Size() > 256<<10 {
+				return nil
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return nil
+			}
+			rel, _ := filepath.Rel(workspace, p)
+			for i, line := range strings.Split(string(b), "\n") {
+				if strings.Contains(strings.ToLower(line), q) {
+					if len(line) > 160 {
+						line = line[:160] + "…"
+					}
+					matches = append(matches, fmt.Sprintf("%s:%d: %s", rel, i+1, strings.TrimSpace(line)))
+					if len(matches) >= 60 {
+						return filepath.SkipAll
+					}
+				}
+			}
+			return nil
+		})
+		if len(matches) == 0 {
+			return "No matches found for: " + args["query"]
+		}
+		return strings.Join(matches, "\n")
 	case "translate_text":
 		targetLang := strings.TrimSpace(args["target_language"])
 		if targetLang == "" {
@@ -454,7 +518,8 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 		sysPrompt := fmt.Sprintf(
 			"You are Atoe, a friendly, creative game-making assistant and autonomous coding agent running on %s/%s.\n"+
 				"Active game: %s\nWorkspace directory: %s\n\n"+
-				"You have full access to tools: run_command (PowerShell/shell with bundled Node.js & npm on PATH), read_file, write_file, edit_file, list_dir, clone_github_repo, web_fetch, and translate_text.\n"+
+				"You have full access to tools: run_command (PowerShell/shell with bundled Node.js & npm on PATH), read_file, write_file, edit_file, list_dir, search_files, clone_github_repo, web_fetch, and translate_text.\n"+
+				"- Prefer targeted `edit_file` calls over rewriting large files with `write_file`. Use `search_files` to find all occurrences across the workspace.\n"+
 				"- Build fun, polished, multi-file web/3D games (Three.js, Canvas, WebAudio, TypeScript/Vite, npm packages, levels, menus, particles, physics).\n"+
 				"- Every game MUST be playable without a mouse: pair arrow keys with WASD, support touch and touchpad input, provide large on-screen controls, and include start/retry/menus in keyboard & touch coverage.\n"+
 				"- When asked to clone, fork, or download a GitHub repo (e.g. mihasic/poepsik-stars), use clone_github_repo right away, install dependencies, and continue building.\n"+
@@ -544,6 +609,7 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 
 func runAgentLoop(workspace string, history []object) (string, []object, error) {
 	var toolLog []string
+	verifiedOnce := false
 	for step := 0; step < 40; step++ {
 		var out struct {
 			Choices []struct {
@@ -555,7 +621,7 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 		}
 		err := post("chat/completions", object{
 			"model":      agentModel,
-			"max_tokens": 4096,
+			"max_tokens": 16384,
 			"messages":   history,
 			"tools":      agentTools(),
 		}, &out)
@@ -570,6 +636,19 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 			content := strings.TrimSpace(msg.Content)
 			if content == "" && len(toolLog) == 0 {
 				return "", history, nil
+			}
+			// Jev-guided workflow check: after a coding/editing pass, ask typesafe/jev-latest
+			// whether the task looks complete or needs one quick verification/fix pass.
+			if !verifiedOnce && len(toolLog) > 0 && step < 34 {
+				verifiedOnce = true
+				checkCtx := "Tools run: " + strings.Join(toolLog, ", ") + "\nAgent reply: " + content
+				if verdict, cErr := classifyChoice(checkCtx, "Does this coding/editing task look complete, or does it need one more verification pass (e.g. missed files, untranslated UI strings, or missing build)?", []string{"complete", "needs_followup"}); cErr == nil && verdict == "needs_followup" {
+					history = append(history,
+						object{"role": "assistant", "content": content},
+						object{"role": "user", "content": "Quick verification pass: use search_files to check if any files or UI strings were missed, fix them with edit_file, and run npm run build if applicable."},
+					)
+					continue
+				}
 			}
 			history = append(history, object{"role": "assistant", "content": content})
 			reply := content
