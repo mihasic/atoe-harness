@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"embed"
 	"encoding/base64"
@@ -37,6 +38,10 @@ type studioServer struct {
 	activeClients  int
 	hadClient      bool
 	lastDisconnect time.Time
+	ghLoginCancel  context.CancelFunc
+	ghLoginCode    string
+	ghLoginStatus  string
+	ghLoginUser    string
 }
 
 func newStudioServer() (*studioServer, error) {
@@ -561,6 +566,79 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 			"hasOpenRouterKey": loadCredential("OpenRouter") != "",
 			"githubConnected":  loadCredential("GitHub") != "",
 		})
+
+	case "github/connect":
+		if s.ghLoginCancel != nil {
+			s.ghLoginCancel()
+			s.ghLoginCancel = nil
+		}
+		if githubClientID == "" {
+			writeJSON(w, map[string]any{"error": "GitHub app login is not configured in this build."})
+			return
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		s.ghLoginCancel = cancel
+		s.ghLoginCode = ""
+		s.ghLoginStatus = "Starting GitHub login..."
+		codeCh := make(chan string, 1)
+		go func() {
+			tok, user, err := authorize(ctx, githubClientID, true, func(code string) {
+				s.mu.Lock()
+				s.ghLoginCode = code
+				s.ghLoginStatus = "Enter code " + code + " at github.com/login/device"
+				s.mu.Unlock()
+				openURL("https://github.com/login/device")
+				select {
+				case codeCh <- code:
+				default:
+				}
+			})
+			s.mu.Lock()
+			s.ghLoginCancel = nil
+			s.ghLoginCode = ""
+			if err != nil {
+				s.ghLoginStatus = "Login failed or expired. Please try again."
+			} else if !storeCredential("GitHub", tok) {
+				s.ghLoginStatus = "Could not save your GitHub login."
+			} else {
+				s.ghLoginUser = user
+				s.ghLoginStatus = "Connected as @" + user
+			}
+			s.mu.Unlock()
+		}()
+		s.mu.Unlock()
+		var code string
+		select {
+		case code = <-codeCh:
+		case <-time.After(8 * time.Second):
+		}
+		s.mu.Lock()
+		writeJSON(w, map[string]any{
+			"code":      code,
+			"status":    s.ghLoginStatus,
+			"pending":   s.ghLoginCancel != nil,
+			"connected": loadCredential("GitHub") != "",
+		})
+
+	case "github/status":
+		writeJSON(w, map[string]any{
+			"connected": loadCredential("GitHub") != "",
+			"user":      s.ghLoginUser,
+			"code":      s.ghLoginCode,
+			"status":    s.ghLoginStatus,
+			"pending":   s.ghLoginCancel != nil,
+		})
+
+	case "github/disconnect":
+		if s.ghLoginCancel != nil {
+			s.ghLoginCancel()
+			s.ghLoginCancel = nil
+		}
+		storeCredential("GitHub", "")
+		s.ghLoginCode = ""
+		s.ghLoginUser = ""
+		s.ghLoginStatus = ""
+		writeJSON(w, map[string]any{"connected": false})
 
 	case "publish":
 		if selected < 0 {

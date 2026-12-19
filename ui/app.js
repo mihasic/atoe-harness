@@ -343,39 +343,90 @@ document.getElementById("newGameName").addEventListener("keydown", (e) => {
   if (e.key === "Enter") document.getElementById("btnNewCreate").click();
 });
 
-const openSettings = () => {
-  const ghStatus = document.getElementById("githubStatus");
-  if (ghStatus) {
-    ghStatus.innerHTML = state.githubConnected
-      ? "GitHub account: <strong>Connected</strong> (paste a new token to replace)."
-      : "GitHub account (for auto-publishing games to GitHub Pages — token with <code>repo</code> &amp; <code>workflow</code> scopes).";
+let ghPollTimer = null;
+
+function renderGithubUI(info) {
+  const statusEl = document.getElementById("githubStatus");
+  const connectBtn = document.getElementById("btnGithubConnect");
+  const disconnectBtn = document.getElementById("btnGithubDisconnect");
+  const codeBox = document.getElementById("githubCodeBox");
+  if (info.connected) {
+    statusEl.innerHTML = info.user
+      ? `GitHub account: <strong>Connected as @${escapeHTML(info.user)}</strong>`
+      : "GitHub account: <strong>Connected</strong>";
+    connectBtn.classList.add("hidden");
+    disconnectBtn.classList.remove("hidden");
+    codeBox.classList.add("hidden");
+    if (ghPollTimer) { clearInterval(ghPollTimer); ghPollTimer = null; }
+  } else if (info.pending && info.code) {
+    statusEl.textContent = "Enter this code on the GitHub page that just opened:";
+    codeBox.textContent = info.code;
+    codeBox.classList.remove("hidden");
+    connectBtn.textContent = "Waiting for GitHub...";
+    connectBtn.disabled = true;
+    disconnectBtn.classList.add("hidden");
+  } else {
+    statusEl.textContent = info.status || "Connect your GitHub account to share games online with one click.";
+    codeBox.classList.add("hidden");
+    connectBtn.classList.remove("hidden");
+    connectBtn.textContent = "Connect GitHub";
+    connectBtn.disabled = false;
+    disconnectBtn.classList.add("hidden");
   }
+}
+
+const openSettings = async () => {
   document.getElementById("settingsModal").classList.remove("hidden");
   document.getElementById("apiKeyInput").focus();
+  const info = await api("github/status");
+  state.githubConnected = !!info.connected;
+  renderGithubUI(info);
 };
 document.getElementById("btnSettingsHome").onclick = openSettings;
 document.getElementById("btnSettingsStudio").onclick = openSettings;
-document.getElementById("btnSettingsCancel").onclick = () => document.getElementById("settingsModal").classList.add("hidden");
+document.getElementById("btnSettingsCancel").onclick = () => {
+  document.getElementById("settingsModal").classList.add("hidden");
+  if (ghPollTimer) { clearInterval(ghPollTimer); ghPollTimer = null; }
+};
 document.getElementById("btnSettingsSave").onclick = async () => {
   const key = document.getElementById("apiKeyInput").value.trim();
-  const gh = document.getElementById("githubTokenInput").value.trim();
-  const res = await api("settings", { apiKey: key, githubToken: gh });
+  if (!key) {
+    document.getElementById("settingsModal").classList.add("hidden");
+    return;
+  }
+  const res = await api("settings", { apiKey: key });
   if (res.error) {
     showToast(res.error);
     return;
   }
   document.getElementById("apiKeyInput").value = "";
-  document.getElementById("githubTokenInput").value = "";
-  state.githubConnected = !!res.githubConnected;
   document.getElementById("settingsModal").classList.add("hidden");
-  showToast("Settings saved!");
+  showToast("OpenRouter key saved!");
 };
 document.getElementById("apiKeyInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter") document.getElementById("btnSettingsSave").click();
 });
-document.getElementById("githubTokenInput").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") document.getElementById("btnSettingsSave").click();
-});
+document.getElementById("btnGithubConnect").onclick = async () => {
+  const res = await api("github/connect", {});
+  if (res.error) {
+    showToast(res.error);
+    return;
+  }
+  renderGithubUI(res);
+  if (ghPollTimer) clearInterval(ghPollTimer);
+  ghPollTimer = setInterval(async () => {
+    const info = await api("github/status");
+    state.githubConnected = !!info.connected;
+    renderGithubUI(info);
+    if (info.connected) showToast("Connected to GitHub!");
+  }, 2000);
+};
+document.getElementById("btnGithubDisconnect").onclick = async () => {
+  const info = await api("github/disconnect", {});
+  state.githubConnected = false;
+  renderGithubUI(info);
+  showToast("Signed out of GitHub.");
+};
 
 // Global keyboard navigation (Escape, Arrow keys on Home grid, shortcuts)
 document.addEventListener("keydown", (e) => {

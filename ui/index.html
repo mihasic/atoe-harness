@@ -114,11 +114,15 @@
       <h3>Settings</h3>
       <p>OpenRouter API key (for AI &amp; voice, stored securely on this computer).</p>
       <input id="apiKeyInput" type="password" placeholder="sk-or-v1-..." autocomplete="off">
-      <p id="githubStatus">GitHub account (for auto-publishing games to GitHub Pages — token with <code>repo</code> &amp; <code>workflow</code> scopes).</p>
-      <input id="githubTokenInput" type="password" placeholder="ghp_... or github_pat_..." autocomplete="off">
+      <p id="githubStatus">Connect your GitHub account to share games online with one click.</p>
+      <div class="modal-input-row">
+        <button id="btnGithubConnect" class="btn-primary" style="flex:1">Connect GitHub</button>
+        <button id="btnGithubDisconnect" class="btn-secondary hidden">Sign Out</button>
+      </div>
+      <div id="githubCodeBox" class="hidden" style="text-align:center;font-size:24px;font-weight:800;letter-spacing:3px;padding:10px;background:#0f172a;border-radius:12px;border:2px solid #38bdf8;"></div>
       <div class="modal-actions">
         <button id="btnSettingsCancel" class="btn-secondary">Close</button>
-        <button id="btnSettingsSave" class="btn-primary">Save</button>
+        <button id="btnSettingsSave" class="btn-primary">Save Key</button>
       </div>
     </div>
   </div>
