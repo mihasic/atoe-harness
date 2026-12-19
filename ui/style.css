@@ -260,8 +260,30 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .game-card:fo
   gap: 14px;
 }
 
+.msg-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  max-width: 820px;
+}
+.msg-row.user {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+}
+.msg-row.assistant {
+  align-self: flex-start;
+}
+.msg-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid var(--accent);
+  flex-shrink: 0;
+  background: var(--panel);
+}
 .msg {
-  max-width: 780px;
+  max-width: 760px;
   padding: 14px 18px;
   border-radius: 18px;
   line-height: 1.55;

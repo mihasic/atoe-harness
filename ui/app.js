@@ -142,18 +142,27 @@ function renderStudio() {
   const stream = document.getElementById("chatStream");
   stream.innerHTML = "";
   const msgs = state.messages || [];
+  const appendMsg = (role, md) => {
+    const row = document.createElement("div");
+    row.className = "msg-row " + (role === "user" ? "user" : "assistant");
+    if (role !== "user") {
+      const img = document.createElement("img");
+      img.src = "/poepsik.png";
+      img.alt = "Poepsik";
+      img.className = "msg-avatar";
+      row.appendChild(img);
+    }
+    const div = document.createElement("div");
+    div.className = "msg " + (role === "user" ? "user" : "assistant");
+    div.innerHTML = renderMarkdown(md);
+    row.appendChild(div);
+    stream.appendChild(row);
+  };
+
   if (msgs.length === 0) {
-    const welcome = document.createElement("div");
-    welcome.className = "msg assistant";
-    welcome.innerHTML = renderMarkdown(`Hi! Let's build **${active ? active.name : "your game"}** together. Tap the microphone or type what you want to add or change!`);
-    stream.appendChild(welcome);
+    appendMsg("assistant", `Hi! Let's build **${active ? active.name : "your game"}** together. Tap the microphone or type what you want to add or change!`);
   } else {
-    msgs.forEach((m) => {
-      const div = document.createElement("div");
-      div.className = "msg " + (m.role === "user" ? "user" : "assistant");
-      div.innerHTML = renderMarkdown(m.markdown);
-      stream.appendChild(div);
-    });
+    msgs.forEach((m) => appendMsg(m.role, m.markdown));
   }
   stream.scrollTop = stream.scrollHeight;
 

@@ -382,6 +382,7 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 					return
 				}
 				s.previewStop = stop
+				openURL(url)
 				writeJSON(w, map[string]any{"url": url})
 				return
 			}
@@ -392,6 +393,7 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 			return
 		}
 		s.previewStop = stop
+		openURL(url)
 		writeJSON(w, map[string]any{"url": url})
 
 	case "chat":
