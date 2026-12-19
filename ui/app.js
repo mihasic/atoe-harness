@@ -375,6 +375,12 @@ document.getElementById("btnUndo").onclick = async () => {
   state = await api("undo", {});
   renderStudio();
 };
+document.getElementById("btnClearChat").onclick = async () => {
+  if (!confirm("Clear chat history and start fresh context for this game?")) return;
+  state = await api("chat/clear", {});
+  renderStudio();
+  showToast("Chat & context cleared!");
+};
 document.getElementById("btnPublish").onclick = async () => {
   showToast("Publishing your game...");
   const res = await api("publish", {});

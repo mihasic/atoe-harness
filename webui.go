@@ -452,6 +452,16 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		openURL(url)
 		writeJSON(w, map[string]any{"url": url})
 
+	case "chat/clear":
+		if selected >= 0 && selected < len(library) {
+			ws := projectWorkspace(library[selected].Name)
+			delete(s.chatLog, selected)
+			delete(s.agentHistory, selected)
+			pending = nil
+			_ = os.Remove(sessionPath(ws))
+		}
+		writeJSON(w, s.statePayload())
+
 	case "chat":
 		var req struct{ Text string }
 		_ = json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req)
