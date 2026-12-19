@@ -425,6 +425,7 @@ func helperTranslate(text, instruction string) (string, error) {
 
 func runAgentTurn(workspace, projectName string, history []object, userText string) (string, []object, error) {
 	if len(history) == 0 {
+		sess := loadSession(workspace)
 		sysPrompt := fmt.Sprintf(
 			"You are Atoe, a friendly, creative game-making assistant and autonomous coding agent running on %s/%s.\n"+
 				"Active game: %s\nWorkspace directory: %s\n\n"+
@@ -433,11 +434,29 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 				"- Every game MUST be playable without a mouse: pair arrow keys with WASD, support touch and touchpad input, provide large on-screen controls, and include start/retry/menus in keyboard & touch coverage.\n"+
 				"- When asked to clone, fork, or download a GitHub repo (e.g. mihasic/poepsik-stars), use clone_github_repo right away, install dependencies, and continue building.\n"+
 				"- If a project uses a build step (e.g. Vite), run `npm run build` so `dist/index.html` is ready for the Play button.\n"+
-				"- Speak warmly and simply like a helpful creative partner for a kid. Avoid technical jargon unless asked. Always reply in the EXACT same language the user used (Dutch, Russian, Ukrainian, or English).\n\n"+
+				"- Speak warmly and simply like a helpful creative partner for a kid. Avoid technical jargon unless asked. Always reply in the EXACT same language the user used (Dutch, Russian, Ukrainian, or English).\n"+
+				"- After performing any action, always end with a short, clear 1-2 sentence summary of what you did.\n\n"+
 				"Game & architecture guidance:\n%s",
 			runtime.GOOS, runtime.GOARCH, projectName, workspace, instructions,
 		)
+		if sess.Memory != "" {
+			sysPrompt += "\n\nRemembered project notes:\n" + sess.Memory
+		}
+		if sess.Summary != "" {
+			sysPrompt += "\n\nCompacted summary of earlier chat:\n" + sess.Summary
+		}
 		history = append(history, object{"role": "system", "content": sysPrompt})
+		// Seed with the last 4 visible messages for smooth resumed continuity
+		if len(sess.Messages) > 0 {
+			start := max(0, len(sess.Messages)-4)
+			for _, m := range sess.Messages[start:] {
+				role := "assistant"
+				if m.Role == "user" {
+					role = "user"
+				}
+				history = append(history, object{"role": role, "content": m.Markdown})
+			}
+		}
 	}
 	history = compactHistory(history)
 	history = append(history, object{"role": "user", "content": userText})
@@ -503,10 +522,11 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 			history = append(history, object{"role": "assistant", "content": content})
 			reply := content
 			if len(toolLog) > 0 {
+				summaryLine := fmt.Sprintf("**Actions (%d):** %s", len(toolLog), strings.Join(toolLog, " · "))
 				if reply != "" {
-					reply = strings.Join(toolLog, "\n") + "\n\n" + reply
+					reply = reply + "\n\n" + summaryLine
 				} else {
-					reply = strings.Join(toolLog, "\n")
+					reply = summaryLine + "\n\nDone! Press **Play** to try your game."
 				}
 			}
 			return reply, history, nil
@@ -518,7 +538,7 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 			"tool_calls": msg.ToolCalls,
 		})
 		for _, tc := range msg.ToolCalls {
-			toolLog = append(toolLog, fmt.Sprintf("- Ran `%s`", tc.Function.Name))
+			toolLog = append(toolLog, fmt.Sprintf("`%s`", tc.Function.Name))
 			result := executeTool(workspace, tc.Function.Name, tc.Function.Arguments)
 			history = append(history, object{
 				"role":         "tool",

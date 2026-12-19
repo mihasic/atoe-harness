@@ -220,13 +220,18 @@ func (s *studioServer) statePayload() map[string]any {
 		}
 	}
 	var msgs []chatMessage
-	if selected >= 0 {
+	if selected >= 0 && selected < len(library) {
 		msgs = s.chatLog[selected]
 		if len(msgs) == 0 {
-			msgs = []chatMessage{{
-				Role:     "assistant",
-				Markdown: fmt.Sprintf("### %s\nTell me what to build or change — type or press **Talk** in Russian, Dutch, Ukrainian, or English!\n\n- Clone or continue a GitHub repo (e.g. `mihasic/poepsik-stars`)\n- Run Node, npm, PowerShell, or scripts in your workspace\n- Edit game files, test, and press **Play**", library[selected].Name),
-			}}
+			ws := projectWorkspace(library[selected].Name)
+			if sess := loadSession(ws); len(sess.Messages) > 0 {
+				msgs = sess.Messages
+			} else {
+				msgs = []chatMessage{{
+					Role:     "assistant",
+					Markdown: fmt.Sprintf("### %s\nTell me what to build or change — type or tap the mic in Dutch, Russian, Ukrainian, or English!", library[selected].Name),
+				}}
+			}
 			s.chatLog[selected] = msgs
 		}
 	}
@@ -428,6 +433,12 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 				Role:     "assistant",
 				Markdown: reply,
 			})
+			// Persist immediately and run auto-compaction + auto-memorization in background
+			snapshotMsgs := append([]chatMessage(nil), s.chatLog[idx]...)
+			sess := loadSession(ws)
+			sess.Messages = snapshotMsgs
+			saveSession(ws, sess)
+			maintainSessionAsync(ws, snapshotMsgs, text, reply)
 		}
 		writeJSON(w, s.statePayload())
 
