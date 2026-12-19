@@ -235,6 +235,43 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		}
 		writeJSON(w, s.statePayload())
 
+	case "projects/delete":
+		var req struct{ Index int }
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req)
+		if req.Index >= 0 && req.Index < len(library) {
+			library = append(library[:req.Index], library[req.Index+1:]...)
+			nextChat := map[int][]chatMessage{}
+			nextHist := map[int][]object{}
+			for k, v := range s.chatLog {
+				if k < req.Index {
+					nextChat[k] = v
+				} else if k > req.Index {
+					nextChat[k-1] = v
+				}
+			}
+			for k, v := range s.agentHistory {
+				if k < req.Index {
+					nextHist[k] = v
+				} else if k > req.Index {
+					nextHist[k-1] = v
+				}
+			}
+			s.chatLog = nextChat
+			s.agentHistory = nextHist
+			if selected == req.Index {
+				selected = -1
+			} else if selected > req.Index {
+				selected--
+			}
+			pending = nil
+			if len(library) == 0 {
+				_ = os.Remove(path)
+			} else {
+				_ = save(path, library)
+			}
+		}
+		writeJSON(w, s.statePayload())
+
 	case "undo":
 		if selected >= 0 && len(library[selected].History) > 1 {
 			library[selected].History = library[selected].History[:len(library[selected].History)-1]

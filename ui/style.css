@@ -68,7 +68,14 @@ html, body {
   gap: 6px;
 }
 
+.project-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
 .project-item {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -81,8 +88,21 @@ html, body {
   text-align: left;
   font-size: 14px;
 }
+.project-item span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-item:hover { background: var(--panel-2); }
 .project-item.active { background: var(--panel-2); border-color: var(--accent); font-weight: 600; }
+.project-del {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 8px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.project-del:hover { background: rgba(239, 68, 68, 0.16); color: #ff6b6b; }
 .swatch { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; border: 1px solid rgba(255,255,255,0.3); }
 
 .sidebar-footer { border-top: 1px solid var(--border); padding-top: 12px; }

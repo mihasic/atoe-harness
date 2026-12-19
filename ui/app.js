@@ -153,6 +153,9 @@ const els = {
 function render() {
   els.projectList.innerHTML = "";
   state.projects.forEach((p, idx) => {
+    const row = document.createElement("div");
+    row.className = "project-row";
+
     const btn = document.createElement("button");
     btn.className = "project-item" + (idx === state.selected ? " active" : "");
     btn.innerHTML = `<span class="swatch" style="background:${p.current.Player}"></span><span>${escapeHTML(p.name)}</span>`;
@@ -160,7 +163,21 @@ function render() {
       state = await api("projects/select", { index: idx });
       render();
     };
-    els.projectList.appendChild(btn);
+
+    const del = document.createElement("button");
+    del.className = "project-del";
+    del.title = "Delete " + p.name;
+    del.innerHTML = `<svg viewBox="0 0 24 24" class="ico"><path d="M3 6h18M8 6V4h8v2m-9 0v14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    del.onclick = async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Delete "${p.name}"?`)) return;
+      state = await api("projects/delete", { index: idx });
+      render();
+    };
+
+    row.appendChild(btn);
+    row.appendChild(del);
+    els.projectList.appendChild(row);
   });
 
   const active = state.selected >= 0 ? state.projects[state.selected] : null;
