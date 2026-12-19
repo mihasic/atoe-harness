@@ -237,13 +237,28 @@ function encodeWAV16k(chunks, sampleRate) {
   return btoa(bin);
 }
 
+let livePreviewRec = null;
+let micBaseText = "";
+
+function autoResizeInput(el) {
+  if (!el || el.tagName !== "TEXTAREA") return;
+  el.style.height = "auto";
+  el.style.height = Math.min(140, Math.max(54, el.scrollHeight)) + "px";
+}
+
 async function toggleMic(target) {
   const btn = target === "new" ? document.getElementById("btnNewGameMic") : document.getElementById("btnMic");
+  const inputEl = target === "new" ? document.getElementById("newGameName") : document.getElementById("chatInput");
   if (micTarget) {
     btn.classList.remove("recording");
     const activeTarget = micTarget;
     micTarget = null;
-    showToast("Listening...");
+    if (livePreviewRec) {
+      try { livePreviewRec.stop(); } catch {}
+      livePreviewRec = null;
+    }
+    const targetInput = activeTarget === "new" ? document.getElementById("newGameName") : document.getElementById("chatInput");
+    showToast("Transcribing...");
     let res;
     if (browserRec) {
       const rec = browserRec;
@@ -258,25 +273,57 @@ async function toggleMic(target) {
       res = await api("mic/stop", {});
     }
     if (res.error) {
+      targetInput.value = micBaseText;
+      autoResizeInput(targetInput);
       showToast(res.error);
       return;
     }
     const text = (res.text || "").trim();
     if (!text) {
+      targetInput.value = micBaseText;
+      autoResizeInput(targetInput);
       showToast("Couldn't hear anything — try again!");
       return;
     }
-    if (activeTarget === "new") {
-      document.getElementById("newGameName").value = text;
-    } else {
-      document.getElementById("chatInput").value = text;
-      sendMessage();
-    }
+    const prefix = micBaseText ? micBaseText.trimEnd() + " " : "";
+    targetInput.value = prefix + text;
+    autoResizeInput(targetInput);
+    targetInput.focus();
+    targetInput.selectionStart = targetInput.selectionEnd = targetInput.value.length;
+    showToast("Ready to edit or press Enter to send");
     return;
   }
 
   micTarget = target;
+  micBaseText = inputEl.value;
   btn.classList.add("recording");
+  showToast("Listening... click mic again when done");
+
+  // Optional live interim preview in the input box while Whisper records full audio
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (SR) {
+    try {
+      const sr = new SR();
+      sr.continuous = true;
+      sr.interimResults = true;
+      sr.onresult = (ev) => {
+        if (!micTarget) return;
+        let interim = "";
+        for (let i = 0; i < ev.results.length; i++) {
+          interim += ev.results[i][0].transcript;
+        }
+        const prefix = micBaseText ? micBaseText.trimEnd() + " " : "";
+        inputEl.value = prefix + interim.trim();
+        autoResizeInput(inputEl);
+      };
+      sr.onerror = () => {};
+      sr.start();
+      livePreviewRec = sr;
+    } catch {
+      livePreviewRec = null;
+    }
+  }
+
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -293,6 +340,7 @@ async function toggleMic(target) {
     if (res.error) {
       micTarget = null;
       btn.classList.remove("recording");
+      if (livePreviewRec) { try { livePreviewRec.stop(); } catch {} livePreviewRec = null; }
       showToast(res.error);
     }
   }
