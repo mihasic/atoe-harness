@@ -122,7 +122,9 @@ func main() {
 		return
 	}
 	defer memories.close()
+	cleanupOldExecutable()
 	go ensureBundledRuntime()
+	go checkForUpdate()
 	srv, err := newStudioServer()
 	if err != nil {
 		win("MessageBoxW", 0, uintptr(unsafe.Pointer(str("Could not start Atoe Studio."))), uintptr(unsafe.Pointer(str("Atoe"))), 16)

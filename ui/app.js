@@ -47,6 +47,8 @@ const els = {
   btnNew: document.getElementById("btnNew"),
   btnHeroNew: document.getElementById("btnHeroNew"),
   btnUndo: document.getElementById("btnUndo"),
+  btnUpdate: document.getElementById("btnUpdate"),
+  updateLabel: document.getElementById("updateLabel"),
   btnPlay: document.getElementById("btnPlay"),
   btnFullscreen: document.getElementById("btnFullscreen"),
   emptyState: document.getElementById("emptyState"),
@@ -276,3 +278,22 @@ api("state").then((s) => {
   state = s;
   render();
 });
+
+api("update").then((u) => {
+  if (u && u.available) {
+    els.updateLabel.textContent = "Update to v" + u.latest;
+    els.btnUpdate.classList.remove("hidden");
+  }
+});
+
+els.btnUpdate.onclick = async () => {
+  els.btnUpdate.disabled = true;
+  els.updateLabel.textContent = "Updating…";
+  const u = await api("update/apply", {});
+  if (u && u.applied) {
+    els.updateLabel.textContent = "Updated to v" + u.latest + " — reopen Atoe";
+  } else {
+    els.btnUpdate.disabled = false;
+    els.updateLabel.textContent = u?.error ? "Update failed" : "Update";
+  }
+};

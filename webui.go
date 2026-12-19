@@ -373,6 +373,23 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		apiKey = val
 		writeJSON(w, map[string]any{"ok": true, "hasOpenRouterKey": val != ""})
 
+	case "update":
+		updateMu.Lock()
+		info := updateState
+		updateMu.Unlock()
+		if info.Current == "" {
+			s.mu.Unlock()
+			info = checkForUpdate()
+			s.mu.Lock()
+		}
+		writeJSON(w, info)
+
+	case "update/apply":
+		s.mu.Unlock()
+		info := applySelfUpdate()
+		s.mu.Lock()
+		writeJSON(w, info)
+
 	default:
 		http.NotFound(w, r)
 	}
