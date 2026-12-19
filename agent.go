@@ -159,6 +159,21 @@ func agentTools() []object {
 				},
 			},
 		},
+		{
+			"type": "function",
+			"function": object{
+				"name":        "translate_text",
+				"description": "Translate text accurately and naturally between languages (especially Dutch, Ukrainian, Russian, English). ALWAYS use this tool whenever you need to understand a non-English request, localize game UI text, or write a natural reply in Dutch, Ukrainian, or Russian.",
+				"parameters": object{
+					"type": "object",
+					"properties": object{
+						"text":            object{"type": "string", "description": "The text to translate"},
+						"target_language": object{"type": "string", "description": "Target language (e.g. 'Dutch', 'Ukrainian', 'Russian', 'English')"},
+					},
+					"required": []string{"text", "target_language"},
+				},
+			},
+		},
 	}
 }
 
@@ -364,6 +379,16 @@ func executeTool(workspace, name, rawArgs string) string {
 		defer res.Body.Close()
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 24000))
 		return fmt.Sprintf("HTTP %s\n%s", res.Status, string(b))
+	case "translate_text":
+		targetLang := strings.TrimSpace(args["target_language"])
+		if targetLang == "" {
+			targetLang = "English"
+		}
+		translated, err := helperTranslate(args["text"], "Translate the following text accurately and naturally into "+targetLang+". Preserve Markdown formatting and code identifiers. Return ONLY the translation.")
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		return translated
 	default:
 		return "unknown tool: " + name
 	}
@@ -429,11 +454,12 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 		sysPrompt := fmt.Sprintf(
 			"You are Atoe, a friendly, creative game-making assistant and autonomous coding agent running on %s/%s.\n"+
 				"Active game: %s\nWorkspace directory: %s\n\n"+
-				"You have full access to tools: run_command (PowerShell/shell with bundled Node.js & npm on PATH), read_file, write_file, edit_file, list_dir, clone_github_repo, and web_fetch.\n"+
+				"You have full access to tools: run_command (PowerShell/shell with bundled Node.js & npm on PATH), read_file, write_file, edit_file, list_dir, clone_github_repo, web_fetch, and translate_text.\n"+
 				"- Build fun, polished, multi-file web/3D games (Three.js, Canvas, WebAudio, TypeScript/Vite, npm packages, levels, menus, particles, physics).\n"+
 				"- Every game MUST be playable without a mouse: pair arrow keys with WASD, support touch and touchpad input, provide large on-screen controls, and include start/retry/menus in keyboard & touch coverage.\n"+
 				"- When asked to clone, fork, or download a GitHub repo (e.g. mihasic/poepsik-stars), use clone_github_repo right away, install dependencies, and continue building.\n"+
 				"- If a project uses a build step (e.g. Vite), run `npm run build` so `dist/index.html` is ready for the Play button.\n"+
+				"- For Dutch, Ukrainian, Russian, or any non-English translation or game UI text, ALWAYS call the `translate_text` tool instead of guessing translations yourself.\n"+
 				"- Speak warmly and simply like a helpful creative partner for a kid. Avoid technical jargon unless asked. Always reply in the EXACT same language the user used (Dutch, Russian, Ukrainian, or English).\n"+
 				"- After performing any action, always end with a short, clear 1-2 sentence summary of what you did.\n\n"+
 				"Game & architecture guidance:\n%s",
