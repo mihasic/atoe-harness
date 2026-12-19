@@ -123,64 +123,13 @@ func main() {
 	}
 	defer memories.close()
 	go ensureBundledRuntime()
-	instance, _, _ = kernel.NewProc("GetModuleHandleW").Call(0)
-	c := class{icon: win("LoadIconW", instance, 1), fn: syscall.NewCallback(proc), instance: instance, background: 16, cursor: win("LoadCursorW", 0, 32512), name: str("AtoeStudio")}
-	win("RegisterClassW", uintptr(unsafe.Pointer(&c)))
-	window = win("CreateWindowExW", 0, uintptr(unsafe.Pointer(c.name)), uintptr(unsafe.Pointer(str("Atoe   /   Game studio"))), 0xca0000, 0x80000000, 0, 696, 666, 0, 0, instance, 0)
-	if window == 0 {
+	srv, err := newStudioServer()
+	if err != nil {
+		win("MessageBoxW", 0, uintptr(unsafe.Pointer(str("Could not start Atoe Studio."))), uintptr(unsafe.Pointer(str("Atoe"))), 16)
 		return
 	}
-	font, _, _ = syscall.NewLazyDLL("gdi32.dll").NewProc("CreateFontW").Call(23, 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(str("Segoe UI"))))
-	control(previous, "BUTTON", "◀", 65536, 24, 548, 84, 54)
-	control(title, "STATIC", "", 0x201, 150, 12, 380, 54)
-	control(nextGame, "BUTTON", "▶", 65536, 124, 548, 84, 54)
-	control(create, "BUTTON", "+ New game", 65536, 24, 86, 630, 104)
-	control(exitGame, "BUTTON", "‹ Exit", 65536, 24, 12, 116, 54)
-	control(chat, "EDIT", "", 0xa00844, 24, 76, 630, 92)
-	for i := 0; i < 4; i++ {
-		control(slot0+i, "BUTTON", "", 65536, uintptr(24+324*(i%2)), uintptr(210+158*(i/2)), 306, 82)
-	}
-	control(talk, "BUTTON", "🎤   Talk", 65536, 24, 182, 400, 104)
-	control(play, "BUTTON", "▶   Play", 65536, 438, 182, 216, 104)
-	control(cancel, "BUTTON", "Cancel", 65536, 438, 182, 216, 104)
-	control(status, "STATIC", "", 0x201, 16, 293, 646, 56)
-	for _, art := range []struct {
-		id         int
-		x, y, size uintptr
-	}{{mascot, 212, 230, 256}, {mascotSmall, 155, 4, 64}} {
-		control(art.id, "STATIC", "", 3, art.x, art.y, art.size, art.size)
-		icon := win("LoadImageW", instance, 1, 1, art.size, art.size, 0x8000)
-		send(art.id, 0x170, icon, 0)
-	}
-	control(idea, "EDIT", "", 0xa11044, 24, 354, 630, 82)
-	send(idea, 0xc5, 800, 0)
-	control(optionA, "BUTTON", "", 65536, 24, 354, 306, 82)
-	control(optionB, "BUTTON", "", 65536, 348, 354, 306, 82)
-	control(skipChoice, "BUTTON", "Skip", 65536, 24, 452, 182, 76)
-	control(delegateChoice, "BUTTON", "You pick!", 65536, 220, 452, 434, 76)
-	control(undo, "BUTTON", "↶  Undo", 65536, 24, 452, 182, 76)
-	control(apply, "BUTTON", "★   Make it!", 65536, 220, 452, 434, 76)
-	control(publish, "BUTTON", "↑  Publish", 65536, 24, 548, 182, 54)
-	control(settings, "BUTTON", "Settings", 65536, 456, 548, 198, 54)
-	control(keyHint, "STATIC", "OpenRouter key", 0, 24, 12, 630, 36)
-	control(secret, "EDIT", "", 0x8100a0, 24, 66, 540, 62)
-	send(secret, 0xc5, 512, 0)
-	maskKey(true)
-	control(eye, "BUTTON", "👁", 65536, 576, 66, 78, 62)
-	eyeProc = win("SetWindowLongPtrW", controls[eye], ^uintptr(3), syscall.NewCallback(eyeEvents))
-	control(keyNote, "STATIC", "", 0, 24, 146, 630, 56)
-	control(githubHint, "STATIC", "GitHub", 0, 24, 360, 630, 38)
-	control(connect, "BUTTON", "Log in with GitHub", 65536, 24, 412, 630, 80)
-
-	refresh()
-	win("ShowWindow", window, 1)
-	var m message
-	for win("GetMessageW", uintptr(unsafe.Pointer(&m)), 0, 0, 0) > 0 {
-		if win("IsDialogMessageW", window, uintptr(unsafe.Pointer(&m))) == 0 {
-			win("TranslateMessage", uintptr(unsafe.Pointer(&m)))
-			win("DispatchMessageW", uintptr(unsafe.Pointer(&m)))
-		}
-	}
+	defer srv.stop()
+	launchStudioWindow(srv.url)
 }
 
 func openURL(url string) bool {

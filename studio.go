@@ -211,25 +211,28 @@ func wave(pcm []byte) []byte {
 }
 func translate(pcm []byte) (string, error) {
 	var out struct {
-		Output []struct{ Content []struct{ Type, Text string } }
+		Choices []struct{ Message struct{ Content string } }
 	}
-	err := post("responses", object{"model": "~google/gemini-flash-latest", "instructions": speechInstructions, "max_output_tokens": 800, "input": []object{{"role": "user", "content": []object{
-		{"type": "input_text", "text": "Translate mixed Russian, Dutch, Ukrainian and English speech into one short English game edit or game preference. Keep requests to remember or forget game facts. Omit real people’s names and personal details. Preserve fictional character names. Return only the safe edit or ? if unclear, unsafe or only swearing."},
-		{"type": "input_audio", "input_audio": object{"format": "wav", "data": base64.StdEncoding.EncodeToString(wave(pcm))}},
-	}}}}, &out)
+	err := post("chat/completions", object{
+		"model":      "google/gemini-2.5-flash",
+		"max_tokens": 800,
+		"messages": []object{
+			{"role": "system", "content": speechInstructions + " You are an accurate multilingual speech recognizer for Russian, Dutch, Ukrainian, and English (including mixed-language speech). Transcribe or clearly express what the speaker said in the language they spoke (or English if heavily mixed). Preserve fictional character names and game titles. Omit real people's names and personal details. Return only the clean text, or ? if the audio is silent or completely unintelligible."},
+			{"role": "user", "content": []object{
+				{"type": "text", "text": "Listen carefully to this Russian, Dutch, Ukrainian, or English audio and transcribe what the speaker said."},
+				{"type": "input_audio", "input_audio": object{"format": "wav", "data": base64.StdEncoding.EncodeToString(wave(pcm))}},
+			}},
+		},
+	}, &out)
 	if err != nil {
 		return "", err
 	}
-	for _, item := range out.Output {
-		for _, part := range item.Content {
-			if part.Type == "output_text" && len(part.Text) <= 800 {
-				text := cleanIdea(part.Text)
-				if text == "" {
-					return "", ignoredIdea
-				}
-				return text, nil
-			}
+	if len(out.Choices) > 0 && len(out.Choices[0].Message.Content) <= 800 {
+		text := cleanIdea(out.Choices[0].Message.Content)
+		if text == "" {
+			return "", ignoredIdea
 		}
+		return text, nil
 	}
 	return "", errors.New("unclear")
 }

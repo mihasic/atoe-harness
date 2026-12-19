@@ -89,11 +89,11 @@ func TestEdit(t *testing.T) {
 			t.Fatal("credential handling")
 		}
 		var data []byte
-		if strings.HasSuffix(r.URL.Path, "responses") {
+		if bytes.Contains(b, []byte("input_audio")) {
 			if !strings.Contains(string(b), base64.StdEncoding.EncodeToString(wave([]byte{1, 2}))) {
 				t.Fatal("audio")
 			}
-			data = []byte(`{"output":[{"content":[{"type":"output_text","text":"make a fucking ball"}]}]}`)
+			data, _ = json.Marshal(object{"choices": []object{{"message": object{"content": "make a fucking ball"}}}})
 		} else {
 			raw, _ := json.Marshal(g)
 			data, _ = json.Marshal(object{"choices": []object{{"message": object{"content": string(raw)}}}})
