@@ -240,7 +240,6 @@ function encodeWAV16k(chunks, sampleRate) {
   return btoa(bin);
 }
 
-let livePreviewRec = null;
 let micBaseText = "";
 
 function autoResizeInput(el) {
@@ -256,10 +255,6 @@ async function toggleMic(target) {
     btn.classList.remove("recording");
     const activeTarget = micTarget;
     micTarget = null;
-    if (livePreviewRec) {
-      try { livePreviewRec.stop(); } catch {}
-      livePreviewRec = null;
-    }
     const targetInput = activeTarget === "new" ? document.getElementById("newGameName") : document.getElementById("chatInput");
     showToast("Transcribing...");
     let res;
@@ -276,15 +271,11 @@ async function toggleMic(target) {
       res = await api("mic/stop", {});
     }
     if (res.error) {
-      targetInput.value = micBaseText;
-      autoResizeInput(targetInput);
       showToast(res.error);
       return;
     }
     const text = (res.text || "").trim();
     if (!text) {
-      targetInput.value = micBaseText;
-      autoResizeInput(targetInput);
       showToast("Couldn't hear anything — try again!");
       return;
     }
@@ -302,31 +293,6 @@ async function toggleMic(target) {
   btn.classList.add("recording");
   showToast("Listening... click mic again when done");
 
-  // Optional live interim preview in the input box while Whisper records full audio
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (SR) {
-    try {
-      const sr = new SR();
-      sr.continuous = true;
-      sr.interimResults = true;
-      sr.onresult = (ev) => {
-        if (!micTarget) return;
-        let interim = "";
-        for (let i = 0; i < ev.results.length; i++) {
-          interim += ev.results[i][0].transcript;
-        }
-        const prefix = micBaseText ? micBaseText.trimEnd() + " " : "";
-        inputEl.value = prefix + interim.trim();
-        autoResizeInput(inputEl);
-      };
-      sr.onerror = () => {};
-      sr.start();
-      livePreviewRec = sr;
-    } catch {
-      livePreviewRec = null;
-    }
-  }
-
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -343,7 +309,6 @@ async function toggleMic(target) {
     if (res.error) {
       micTarget = null;
       btn.classList.remove("recording");
-      if (livePreviewRec) { try { livePreviewRec.stop(); } catch {} livePreviewRec = null; }
       showToast(res.error);
     }
   }
