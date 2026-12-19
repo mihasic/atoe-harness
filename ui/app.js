@@ -1,5 +1,17 @@
 const token = document.body.dataset.token;
 const studioEvents = new EventSource("/api/events?token=" + encodeURIComponent(token));
+let progressLines = [];
+
+studioEvents.addEventListener("progress", (ev) => {
+  const line = (ev.data || "").trim();
+  if (!line) return;
+  progressLines.push(line);
+  if (progressLines.length > 3) progressLines = progressLines.slice(-3);
+  const el = document.getElementById("liveProgress");
+  if (el) {
+    el.innerHTML = progressLines.map((l) => `<div>${escapeHTML(l)}</div>`).join("");
+  }
+});
 
 async function api(path, body, method = body ? "POST" : "GET") {
   const res = await fetch("/api/" + path, {
@@ -18,6 +30,9 @@ function escapeHTML(s) {
 }
 
 function renderMarkdown(md) {
+  if (md && md.includes('id="liveProgress"')) {
+    return `<p><em>Working on it...</em></p><div id="liveProgress" class="live-progress"></div>`;
+  }
   let html = escapeHTML(md || "");
   html = html.replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.trim()}</code></pre>`);
   html = html.replace(/`([^`]+)`/g, (_, code) => {
@@ -193,12 +208,15 @@ async function sendMessage() {
   const text = input.value.trim();
   if (!text) return;
   input.value = "";
+  autoResizeInput(input);
+  progressLines = [];
   state.messages = (state.messages || []).concat([
     { role: "user", markdown: text },
-    { role: "assistant", markdown: "_Working on it..._" },
+    { role: "assistant", markdown: "_Working on it..._\n\n<div id=\"liveProgress\" class=\"live-progress\"></div>" },
   ]);
   renderStudio();
   const res = await api("chat", { text });
+  progressLines = [];
   if (res.error) showToast(res.error);
   state = res;
   renderStudio();

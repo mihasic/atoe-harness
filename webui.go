@@ -38,6 +38,7 @@ type studioServer struct {
 	activeClients  int
 	hadClient      bool
 	lastDisconnect time.Time
+	eventSubs      map[chan string]struct{}
 	ghLoginCancel  context.CancelFunc
 	ghLoginCode    string
 	ghLoginStatus  string
@@ -53,7 +54,9 @@ func newStudioServer() (*studioServer, error) {
 	s := &studioServer{
 		chatLog:      map[int][]chatMessage{},
 		agentHistory: map[int][]object{},
+		eventSubs:    map[chan string]struct{}{},
 	}
+	agentProgress = s.broadcastProgress
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(r.URL.Path, "/")
@@ -119,18 +122,32 @@ func bytesReplaceToken(b []byte, token string) []byte {
 	return []byte(strings.ReplaceAll(string(b), "__ATOE_TOKEN__", token))
 }
 
+func (s *studioServer) broadcastProgress(line string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch := range s.eventSubs {
+		select {
+		case ch <- line:
+		default:
+		}
+	}
+}
+
 func (s *studioServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	flusher, _ := w.(http.Flusher)
 
+	ch := make(chan string, 16)
 	s.mu.Lock()
 	s.activeClients++
 	s.hadClient = true
+	s.eventSubs[ch] = struct{}{}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
+		delete(s.eventSubs, ch)
 		s.activeClients--
 		if s.activeClients <= 0 {
 			s.activeClients = 0
@@ -149,6 +166,11 @@ func (s *studioServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case line := <-ch:
+			fmt.Fprintf(w, "event: progress\ndata: %s\n\n", strings.ReplaceAll(line, "\n", " "))
+			if flusher != nil {
+				flusher.Flush()
+			}
 		case <-ticker.C:
 			fmt.Fprint(w, ": ping\n\n")
 			if flusher != nil {

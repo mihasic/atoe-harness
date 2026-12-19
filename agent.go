@@ -24,11 +24,20 @@ const (
 	helperModel = "openrouter/auto"
 )
 
-var agentLogger func(format string, args ...any)
+var (
+	agentLogger   func(format string, args ...any)
+	agentProgress func(line string)
+)
 
 func logAgent(format string, args ...any) {
 	if agentLogger != nil {
 		agentLogger(format, args...)
+	}
+}
+
+func emitProgress(line string) {
+	if agentProgress != nil {
+		agentProgress(line)
 	}
 }
 
@@ -728,6 +737,7 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 		for _, tc := range msg.ToolCalls {
 			toolLog = append(toolLog, tc.Function.Name)
 			logAgent("  tool: %s args=%d bytes", tc.Function.Name, len(tc.Function.Arguments))
+			emitProgress(formatToolProgress(tc.Function.Name, tc.Function.Arguments))
 			result := executeTool(workspace, tc.Function.Name, tc.Function.Arguments)
 			logAgent("  -> result: %d bytes", len(result))
 			history = append(history, object{
@@ -737,5 +747,63 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 			})
 		}
 	}
-	return strings.Join(toolLog, "\n") + "\n\nFinished!", history, nil
+	// Step cap reached: ask for one final friendly summary (no tools) instead of dumping raw tool names.
+	summaryHistory := append(append([]object{}, history...), object{
+		"role":    "user",
+		"content": "Summarize concisely in 1-2 friendly sentences (in the same language as my original request) what you just completed.",
+	})
+	var finalOut struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	reply := "Done! Press **Play** to try your game."
+	if err := post("chat/completions", object{
+		"model":      agentModel,
+		"max_tokens": 600,
+		"messages":   summaryHistory,
+	}, &finalOut); err == nil && len(finalOut.Choices) > 0 && strings.TrimSpace(finalOut.Choices[0].Message.Content) != "" {
+		reply = strings.TrimSpace(finalOut.Choices[0].Message.Content)
+	}
+	if len(toolLog) > 0 {
+		reply += fmt.Sprintf("\n\n[[actions:%d|%s]]", len(toolLog), strings.Join(toolLog, ", "))
+	}
+	return reply, history, nil
+}
+
+func formatToolProgress(name, rawArgs string) string {
+	var args map[string]any
+	_ = json.Unmarshal([]byte(rawArgs), &args)
+	str := func(k string) string {
+		if s, ok := args[k].(string); ok {
+			return s
+		}
+		return ""
+	}
+	switch name {
+	case "read_file":
+		return "Reading " + str("path")
+	case "edit_file":
+		return "Editing " + str("path")
+	case "write_file":
+		return "Writing " + str("path")
+	case "search_files":
+		return "Searching for \"" + str("query") + "\""
+	case "list_dir":
+		return "Listing files"
+	case "translate_text":
+		return "Translating to " + str("target_language")
+	case "run_command":
+		cmd := str("command")
+		if len(cmd) > 48 {
+			cmd = cmd[:48] + "…"
+		}
+		return "Running: " + cmd
+	case "clone_github_repo":
+		return "Cloning " + str("repo")
+	default:
+		return "Running " + name
+	}
 }
