@@ -527,9 +527,17 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 
 	case "settings", "settings/openrouter":
 		if r.Method == "GET" {
+			k := loadCredential("OpenRouter")
+			masked := ""
+			if len(k) > 12 {
+				masked = k[:10] + "…" + k[len(k)-4:]
+			} else if k != "" {
+				masked = "saved"
+			}
 			writeJSON(w, map[string]any{
-				"key":             loadCredential("OpenRouter"),
-				"githubConnected": loadCredential("GitHub") != "",
+				"hasOpenRouterKey": k != "",
+				"maskedKey":        masked,
+				"githubConnected":  loadCredential("GitHub") != "",
 			})
 			return
 		}

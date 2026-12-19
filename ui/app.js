@@ -377,10 +377,19 @@ function renderGithubUI(info) {
 
 const openSettings = async () => {
   document.getElementById("settingsModal").classList.remove("hidden");
+  document.getElementById("apiKeyInput").value = "";
   document.getElementById("apiKeyInput").focus();
-  const info = await api("github/status");
-  state.githubConnected = !!info.connected;
-  renderGithubUI(info);
+  try {
+    const [sInfo, ghInfo] = await Promise.all([api("settings"), api("github/status")]);
+    const orEl = document.getElementById("openrouterStatus");
+    if (orEl) {
+      orEl.innerHTML = sInfo.hasOpenRouterKey
+        ? `OpenRouter API key: <strong>Saved (${escapeHTML(sInfo.maskedKey || "active")})</strong> — leave blank to keep it.`
+        : "OpenRouter API key (for AI &amp; voice, stored securely on this computer).";
+    }
+    state.githubConnected = !!ghInfo.connected;
+    renderGithubUI(ghInfo);
+  } catch {}
 };
 document.getElementById("btnSettingsHome").onclick = openSettings;
 document.getElementById("btnSettingsStudio").onclick = openSettings;

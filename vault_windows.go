@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -30,8 +32,8 @@ func storeCredential(account, key string) bool {
 	r, _, _ := advapi.NewProc("CredWriteW").Call(uintptr(unsafe.Pointer(&c)), 0)
 	return r != 0
 }
-func loadCredential(account string) string {
-	target := str("Atoe/" + account)
+func readCredTarget(name string) string {
+	target := str(name)
 	var c *credential
 	r, _, _ := advapi.NewProc("CredReadW").Call(uintptr(unsafe.Pointer(target)), 1, 0, uintptr(unsafe.Pointer(&c)))
 	if r == 0 {
@@ -41,5 +43,25 @@ func loadCredential(account string) string {
 	if c.size > 800 {
 		return ""
 	}
-	return string(unsafe.Slice(c.blob, c.size))
+	return strings.TrimSpace(string(unsafe.Slice(c.blob, c.size)))
+}
+
+func loadCredential(account string) string {
+	if val := readCredTarget("Atoe/" + account); val != "" {
+		return val
+	}
+	// Migrate from older versions or environment variables without losing the token.
+	for _, legacy := range []string{"Poepsik/" + account, "poepsik/" + account, account} {
+		if val := readCredTarget(legacy); val != "" {
+			_ = storeCredential(account, val)
+			return val
+		}
+	}
+	if account == "OpenRouter" {
+		if val := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")); val != "" {
+			_ = storeCredential(account, val)
+			return val
+		}
+	}
+	return ""
 }
