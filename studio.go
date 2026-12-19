@@ -224,7 +224,8 @@ func translateWAV(wav []byte) (string, error) {
 	}
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
-	_ = mw.WriteField("model", "openai/whisper-large-v3-turbo")
+	_ = mw.WriteField("model", "openai/whisper-large-v3")
+	_ = mw.WriteField("task", "transcribe")
 	part, err := mw.CreateFormFile("file", "audio.wav")
 	if err != nil {
 		return "", err

@@ -131,7 +131,7 @@ func main() {
 		return
 	}
 	defer srv.stop()
-	launchStudioWindow(srv.url)
+	launchStudioWindow(srv)
 }
 
 func openURL(url string) bool {

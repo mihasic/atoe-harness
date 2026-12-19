@@ -27,13 +27,16 @@ type chatMessage struct {
 }
 
 type studioServer struct {
-	mu           sync.Mutex
-	url          string
-	stop         func()
-	chatLog      map[int][]chatMessage
-	agentHistory map[int][]object
-	previewStop  func()
-	micActive    bool
+	mu             sync.Mutex
+	url            string
+	stop           func()
+	chatLog        map[int][]chatMessage
+	agentHistory   map[int][]object
+	previewStop    func()
+	micActive      bool
+	activeClients  int
+	hadClient      bool
+	lastDisconnect time.Time
 }
 
 func newStudioServer() (*studioServer, error) {
@@ -49,6 +52,14 @@ func newStudioServer() (*studioServer, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(r.URL.Path, "/")
+		if p == "api/events" {
+			if r.URL.Query().Get("token") != token {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			s.handleEvents(w, r)
+			return
+		}
 		if strings.HasPrefix(p, "api/") {
 			if r.Header.Get("X-Atoe-Token") != token {
 				http.Error(w, "forbidden", http.StatusForbidden)
@@ -101,6 +112,72 @@ func newStudioServer() (*studioServer, error) {
 
 func bytesReplaceToken(b []byte, token string) []byte {
 	return []byte(strings.ReplaceAll(string(b), "__ATOE_TOKEN__", token))
+}
+
+func (s *studioServer) handleEvents(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	flusher, _ := w.(http.Flusher)
+
+	s.mu.Lock()
+	s.activeClients++
+	s.hadClient = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.activeClients--
+		if s.activeClients <= 0 {
+			s.activeClients = 0
+			s.lastDisconnect = time.Now()
+		}
+		s.mu.Unlock()
+	}()
+
+	fmt.Fprint(w, ": ok\n\n")
+	if flusher != nil {
+		flusher.Flush()
+	}
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			fmt.Fprint(w, ": ping\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}
+}
+
+func (s *studioServer) waitUntilClosed(procDone <-chan struct{}) {
+	start := time.Now()
+	procExited := false
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-procDone:
+			procExited = true
+			procDone = nil
+		case <-ticker.C:
+			s.mu.Lock()
+			active := s.activeClients
+			had := s.hadClient
+			sinceDisc := time.Since(s.lastDisconnect)
+			s.mu.Unlock()
+
+			if had && active == 0 && sinceDisc > 4*time.Second {
+				return
+			}
+			if !had && procExited && time.Since(start) > 45*time.Second {
+				return
+			}
+		}
+	}
 }
 
 func previewDir(dir string) (string, func(), error) {

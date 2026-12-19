@@ -1,4 +1,5 @@
 const token = document.body.dataset.token;
+const studioEvents = new EventSource("/api/events?token=" + encodeURIComponent(token));
 
 async function api(path, body, method = body ? "POST" : "GET") {
   const res = await fetch("/api/" + path, {
