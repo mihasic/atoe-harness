@@ -190,12 +190,65 @@ func previewDir(dir string) (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
+	fs := http.FileServer(http.Dir(dir))
 	srv := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second,
-		Handler:           http.FileServer(http.Dir(dir)),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			fs.ServeHTTP(w, r)
+		}),
 	}
 	go srv.Serve(ln)
 	return "http://" + ln.Addr().String() + "/", func() { srv.Close() }, nil
+}
+
+func newestSourceMtime(ws string) time.Time {
+	var newest time.Time
+	_ = filepath.WalkDir(ws, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			switch name {
+			case "dist", "build", "node_modules", ".git", ".atoe":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if info, err := d.Info(); err == nil && info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+		return nil
+	})
+	return newest
+}
+
+func ensureFreshBuild(ws string) {
+	pkgBytes, err := os.ReadFile(filepath.Join(ws, "package.json"))
+	if err != nil {
+		return
+	}
+	var pkg struct {
+		Scripts map[string]string `json:"scripts"`
+	}
+	if json.Unmarshal(pkgBytes, &pkg) != nil || pkg.Scripts["build"] == "" {
+		return
+	}
+	var outTime time.Time
+	for _, sub := range []string{"dist", "build"} {
+		if info, err := os.Stat(filepath.Join(ws, sub, "index.html")); err == nil {
+			outTime = info.ModTime()
+			break
+		}
+	}
+	if !outTime.IsZero() && !newestSourceMtime(ws).After(outTime) {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(ws, "node_modules")); err != nil {
+		_ = executeTool(ws, "run_command", `{"command":"npm install"}`)
+	}
+	_ = executeTool(ws, "run_command", `{"command":"npm run build"}`)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -373,6 +426,9 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 			s.previewStop = nil
 		}
 		ws := projectWorkspace(library[selected].Name)
+		s.mu.Unlock()
+		ensureFreshBuild(ws)
+		s.mu.Lock()
 		for _, sub := range []string{"dist", "build", "public", "."} {
 			dir := filepath.Join(ws, sub)
 			if _, err := os.Stat(filepath.Join(dir, "index.html")); err == nil {
