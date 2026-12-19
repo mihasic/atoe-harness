@@ -21,7 +21,7 @@ import (
 
 const (
 	agentModel  = "z-ai/glm-5.3-flash"
-	helperModel = "openai/gpt-4o-mini"
+	helperModel = "openrouter/auto"
 )
 
 type toolCall struct {
