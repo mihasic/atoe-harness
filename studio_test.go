@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -80,21 +79,21 @@ func TestEdit(t *testing.T) {
 	g.Shape = "ball"
 	client.Transport = transport(func(r *http.Request) (*http.Response, error) {
 		b, _ := io.ReadAll(r.Body)
-		for _, term := range []string{"Poepsik", "monkey dressed as a cat", "sosiski"} {
-			if !bytes.Contains(b, []byte(term)) {
-				t.Fatalf("missing character guidance: %s", term)
-			}
-		}
 		if strings.Contains(string(b), apiKey) || r.Header.Get("Authorization") != "Bearer "+apiKey {
 			t.Fatal("credential handling")
 		}
 		var data []byte
-		if bytes.Contains(b, []byte("input_audio")) {
-			if !strings.Contains(string(b), base64.StdEncoding.EncodeToString(wave([]byte{1, 2}))) {
+		if strings.HasSuffix(r.URL.Path, "audio/transcriptions") {
+			if !bytes.Contains(b, wave([]byte{1, 2})) {
 				t.Fatal("audio")
 			}
-			data, _ = json.Marshal(object{"choices": []object{{"message": object{"content": "make a fucking ball"}}}})
+			data, _ = json.Marshal(object{"text": "make a fucking ball"})
 		} else {
+			for _, term := range []string{"Poepsik", "monkey dressed as a cat", "sosiski"} {
+				if !bytes.Contains(b, []byte(term)) {
+					t.Fatalf("missing character guidance: %s", term)
+				}
+			}
 			raw, _ := json.Marshal(g)
 			data, _ = json.Marshal(object{"choices": []object{{"message": object{"content": string(raw)}}}})
 		}

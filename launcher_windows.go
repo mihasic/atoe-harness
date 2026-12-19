@@ -49,6 +49,8 @@ func launchStudioWindow(url string) {
 		"--start-maximized",
 		"--no-first-run",
 		"--no-default-browser-check",
+		"--disable-session-crashed-bubble",
+		"--hide-crash-restore-bubble",
 	)
 	if err := cmd.Start(); err != nil {
 		openURL(url)

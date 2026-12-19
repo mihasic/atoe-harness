@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"crypto/rand"
 	"embed"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"os"
@@ -218,29 +218,48 @@ func translateWAV(wav []byte) (string, error) {
 	if len(wav) <= 44 {
 		return "", errors.New("no audio recorded")
 	}
-	var out struct {
-		Choices []struct{ Message struct{ Content string } }
+	key := apiKey
+	if key == "" {
+		return "", errors.New("missing key")
 	}
-	err := post("chat/completions", object{
-		"model":      "mistralai/voxtral-small-24b-2507",
-		"max_tokens": 800,
-		"messages": []object{
-			{"role": "system", "content": speechInstructions + " You are an accurate multilingual speech recognizer for Russian, Dutch, Ukrainian, and English (including mixed-language speech). Transcribe or clearly express what the speaker said in the language they spoke (or English if heavily mixed). Preserve fictional character names and game titles. Omit real people's names and personal details. Return only the clean text, or ? if the audio is silent or completely unintelligible."},
-			{"role": "user", "content": []object{
-				{"type": "text", "text": "Listen carefully to this Russian, Dutch, Ukrainian, or English audio and transcribe what the speaker said."},
-				{"type": "input_audio", "input_audio": object{"format": "wav", "data": base64.StdEncoding.EncodeToString(wav)}},
-			}},
-		},
-	}, &out)
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("model", "openai/whisper-large-v3-turbo")
+	part, err := mw.CreateFormFile("file", "audio.wav")
 	if err != nil {
 		return "", err
 	}
-	if len(out.Choices) > 0 && len(out.Choices[0].Message.Content) <= 800 {
-		text := cleanIdea(out.Choices[0].Message.Content)
-		if text == "" {
-			return "", ignoredIdea
-		}
-		return text, nil
+	if _, err := part.Write(wav); err != nil {
+		return "", err
 	}
-	return "", errors.New("unclear")
+	if err := mw.Close(); err != nil {
+		return "", err
+	}
+
+	req, err := http.NewRequest("POST", "https://openrouter.ai/api/v1/audio/transcriptions", &body)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	res, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		msg, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		return "", errors.New("provider error (" + res.Status + "): " + strings.TrimSpace(string(msg)))
+	}
+	var out struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 128<<10)).Decode(&out); err != nil {
+		return "", err
+	}
+	text := cleanIdea(out.Text)
+	if text == "" {
+		return "", ignoredIdea
+	}
+	return text, nil
 }

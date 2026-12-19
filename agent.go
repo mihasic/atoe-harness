@@ -213,6 +213,7 @@ func execShellCommand(workspace, command, cwd string) string {
 	}
 	cmd.Dir = dir
 	cmd.Env = agentEnv()
+	hideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	res := string(out)
 	if len(res) > 16000 {
@@ -248,6 +249,7 @@ func cloneGitHubRepo(workspace, repo, target string) string {
 			cmd := exec.CommandContext(ctx, gitPath, "clone", "https://github.com/"+repo+".git", ".")
 			cmd.Dir = dest
 			cmd.Env = agentEnv()
+			hideWindow(cmd)
 			if out, err := cmd.CombinedOutput(); err == nil {
 				return fmt.Sprintf("Cloned %s into %s via git.\n%s", repo, dest, string(out))
 			}

@@ -48,16 +48,13 @@ func newStudioServer() (*studioServer, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != ln.Addr().String() {
-			http.NotFound(w, r)
-			return
-		}
 		p := strings.TrimPrefix(r.URL.Path, "/")
-		if p == "" || p == "index.html" {
-			b, _ := uiAssets.ReadFile("ui/index.html")
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Header().Set("X-Atoe-Token", token)
-			w.Write(bytesReplaceToken(b, token))
+		if strings.HasPrefix(p, "api/") {
+			if r.Header.Get("X-Atoe-Token") != token {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			s.handleAPI(w, r, strings.TrimPrefix(p, "api/"))
 			return
 		}
 		switch p {
@@ -69,20 +66,15 @@ func newStudioServer() (*studioServer, error) {
 			w.Header().Set("Content-Type", "text/css; charset=utf-8")
 			b, _ := uiAssets.ReadFile("ui/style.css")
 			w.Write(b)
-		case "poepsik.png":
+		case "poepsik.png", "favicon.ico":
 			w.Header().Set("Content-Type", "image/png")
 			b, _ := uiAssets.ReadFile("branding/poepsik.png")
 			w.Write(b)
 		default:
-			if strings.HasPrefix(p, "api/") {
-				if r.Header.Get("X-Atoe-Token") != token {
-					http.Error(w, "forbidden", http.StatusForbidden)
-					return
-				}
-				s.handleAPI(w, r, strings.TrimPrefix(p, "api/"))
-				return
-			}
-			http.NotFound(w, r)
+			b, _ := uiAssets.ReadFile("ui/index.html")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Write(bytesReplaceToken(b, token))
 		}
 	})
 
