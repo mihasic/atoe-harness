@@ -160,7 +160,8 @@ func post(endpoint string, body object, out any) error {
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return errors.New("provider unavailable")
+		msg, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		return errors.New("provider error (" + res.Status + "): " + strings.TrimSpace(string(msg)))
 	}
 	return json.NewDecoder(io.LimitReader(res.Body, 128<<10)).Decode(out)
 }
@@ -210,6 +211,13 @@ func wave(pcm []byte) []byte {
 	return b.Bytes()
 }
 func translate(pcm []byte) (string, error) {
+	return translateWAV(wave(pcm))
+}
+
+func translateWAV(wav []byte) (string, error) {
+	if len(wav) <= 44 {
+		return "", errors.New("no audio recorded")
+	}
 	var out struct {
 		Choices []struct{ Message struct{ Content string } }
 	}
@@ -220,7 +228,7 @@ func translate(pcm []byte) (string, error) {
 			{"role": "system", "content": speechInstructions + " You are an accurate multilingual speech recognizer for Russian, Dutch, Ukrainian, and English (including mixed-language speech). Transcribe or clearly express what the speaker said in the language they spoke (or English if heavily mixed). Preserve fictional character names and game titles. Omit real people's names and personal details. Return only the clean text, or ? if the audio is silent or completely unintelligible."},
 			{"role": "user", "content": []object{
 				{"type": "text", "text": "Listen carefully to this Russian, Dutch, Ukrainian, or English audio and transcribe what the speaker said."},
-				{"type": "input_audio", "input_audio": object{"format": "wav", "data": base64.StdEncoding.EncodeToString(wave(pcm))}},
+				{"type": "input_audio", "input_audio": object{"format": "wav", "data": base64.StdEncoding.EncodeToString(wav)}},
 			}},
 		},
 	}, &out)

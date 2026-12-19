@@ -40,6 +40,80 @@ function renderMarkdown(md) {
 let state = { projects: [], selected: -1, messages: [], pendingChoice: null, micActive: false };
 let modalRecording = false;
 let chatRecording = false;
+let webRecorder = null;
+
+function encodeWAV(samples, sampleRate) {
+  const ratio = sampleRate / 16000;
+  const outLen = Math.floor(samples.length / ratio);
+  const pcm = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const s = Math.max(-1, Math.min(1, samples[Math.floor(i * ratio)] || 0));
+    pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  const buf = new ArrayBuffer(44 + pcm.byteLength);
+  const v = new DataView(buf);
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, "RIFF");
+  v.setUint32(4, 36 + pcm.byteLength, true);
+  writeStr(8, "WAVEfmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true);
+  v.setUint32(28, 32000, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  writeStr(36, "data");
+  v.setUint32(40, pcm.byteLength, true);
+  new Uint8Array(buf, 44).set(new Uint8Array(pcm.buffer));
+  let bin = "";
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i += 8192) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(bin);
+}
+
+async function startMic() {
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = ctx.createMediaStreamSource(stream);
+      const proc = ctx.createScriptProcessor(4096, 1, 1);
+      const chunks = [];
+      proc.onaudioprocess = (e) => {
+        chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+      };
+      src.connect(proc);
+      proc.connect(ctx.destination);
+      webRecorder = { stream, ctx, src, proc, chunks };
+      return { ok: true };
+    } catch (e) {
+      // Fallback to native mic if browser permission denied
+    }
+  }
+  return api("mic/start", {});
+}
+
+async function stopMic() {
+  if (webRecorder) {
+    const { stream, ctx, src, proc, chunks } = webRecorder;
+    webRecorder = null;
+    proc.disconnect();
+    src.disconnect();
+    stream.getTracks().forEach((t) => t.stop());
+    const sampleRate = ctx.sampleRate;
+    await ctx.close();
+    const total = chunks.reduce((a, c) => a + c.length, 0);
+    const merged = new Float32Array(total);
+    let off = 0;
+    for (const c of chunks) { merged.set(c, off); off += c.length; }
+    const wavBase64 = encodeWAV(merged, sampleRate);
+    return api("transcribe", { wavBase64 });
+  }
+  return api("mic/stop", {});
+}
 
 const els = {
   projectList: document.getElementById("projectList"),
@@ -164,7 +238,7 @@ els.chatInput.addEventListener("keydown", (e) => {
 
 els.btnTalk.onclick = async () => {
   if (!chatRecording) {
-    const res = await api("mic/start", {});
+    const res = await startMic();
     if (res.error) {
       els.statusLine.textContent = res.error;
       return;
@@ -178,7 +252,7 @@ els.btnTalk.onclick = async () => {
     els.btnTalk.classList.remove("recording");
     els.talkLabel.textContent = "Talk";
     els.statusLine.textContent = "Recognizing speech…";
-    const res = await api("mic/stop", {});
+    const res = await stopMic();
     if (res.error) {
       els.statusLine.textContent = res.error;
       return;
@@ -211,7 +285,7 @@ els.newGameName.addEventListener("keydown", (e) => {
 });
 els.btnModalMic.onclick = async () => {
   if (!modalRecording) {
-    const res = await api("mic/start", {});
+    const res = await startMic();
     if (res.error) {
       els.modalStatus.textContent = res.error;
       return;
@@ -225,7 +299,7 @@ els.btnModalMic.onclick = async () => {
     els.btnModalMic.classList.remove("recording");
     els.modalMicLabel.textContent = "Talk";
     els.modalStatus.textContent = "Recognizing…";
-    const res = await api("mic/stop", {});
+    const res = await stopMic();
     if (res.error) {
       els.modalStatus.textContent = res.error;
       return;

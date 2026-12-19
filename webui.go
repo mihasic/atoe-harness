@@ -5,6 +5,7 @@ package main
 import (
 	"crypto/rand"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -332,6 +333,31 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		}
 		writeJSON(w, map[string]any{"ok": true})
 
+	case "transcribe":
+		var req struct {
+			WavBase64 string `json:"wavBase64"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&req)
+		wav, err := base64.StdEncoding.DecodeString(req.WavBase64)
+		if err != nil || len(wav) <= 44 {
+			writeJSON(w, map[string]any{"error": "No audio captured from microphone."})
+			return
+		}
+		key := loadCredential("OpenRouter")
+		if key == "" {
+			writeJSON(w, map[string]any{"error": "Add your OpenRouter key in Settings to use voice."})
+			return
+		}
+		apiKey = key
+		s.mu.Unlock()
+		text, err := translateWAV(wav)
+		s.mu.Lock()
+		if err != nil {
+			writeJSON(w, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]any{"text": text})
+
 	case "mic/stop":
 		if !s.micActive {
 			writeJSON(w, map[string]any{"text": ""})
@@ -339,6 +365,10 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		}
 		pcm := recorder.stop()
 		s.micActive = false
+		if len(pcm) < 1600 {
+			writeJSON(w, map[string]any{"error": "No audio captured from microphone."})
+			return
+		}
 		key := loadCredential("OpenRouter")
 		if key == "" {
 			writeJSON(w, map[string]any{"error": "Add your OpenRouter key in Settings to use voice."})
@@ -349,7 +379,7 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		text, err := translate(pcm)
 		s.mu.Lock()
 		if err != nil {
-			writeJSON(w, map[string]any{"error": "Could not understand speech. Try speaking clearly."})
+			writeJSON(w, map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, map[string]any{"text": text})
