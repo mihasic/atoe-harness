@@ -69,6 +69,9 @@ func (p publisher) api(ctx context.Context, method, path string, body any, out a
 		return 0, failed
 	}
 	defer res.Body.Close()
+	if path == "/user" && res.StatusCode == 401 {
+		return 401, needAccess
+	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return res.StatusCode, failed
 	}

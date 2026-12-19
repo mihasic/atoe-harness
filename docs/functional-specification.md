@@ -51,7 +51,7 @@ Use the original Poepsik artwork from poepsik-site for the application icon and 
 | Recording | **Stop & send**, **Cancel**, listening message with the automatic send limit | Cancel discards. Stop or timeout sends once |
 | Translating or editing | Short progress message such as “Making your change…” | Lock conflicting actions. Ignore double taps. Restore controls after success or failure |
 | Choice | Chat, one short question, two large answers, **You pick!**, **Skip**, **Talk**, **Play**, **Exit**, **Settings** | Hide editing, Undo and Publish until resolved. Play uses the unchanged game |
-| Settings | Masked OpenRouter entry, **Save key**, **Forget key**, GitHub connection controls, status, **Back** | Return to the originating screen. Preserve the active project and pending question |
+| Settings | Large autosaving OpenRouter field, hold-to-reveal eye, GitHub connection controls, status, **Back** | Return to the originating screen. Preserve the active project and pending question |
 | Public confirmation | Account, public destination, branch, consequences and a way to cancel | Cancel leaves the game local. Explicit confirmation starts publishing |
 
 ### Interaction rules
@@ -92,10 +92,10 @@ A valid edit may also carry a supported memory update. Report memory failure sep
 
 | Setting | Required behavior |
 |---|---|
-| OpenRouter | Mask the entry. Save or replace it for this OS user, then clear the field. Validate format locally. Saving does not establish that the account has credits. Forget key removes local access |
-| GitHub first setup | Provide a browser registration shortcut if the public OAuth client ID is missing. An adult registers the app with device flow enabled once. Never request a client secret or a GitHub password |
-| Connect GitHub | Display a short code and launch the official device login page. Wait for approval, cancellation or expiry. Back cancels the pending login. Late results must not restore a cancelled connection |
-| Disconnect | Remove the local login. Explain that remote authorization, repositories and published games remain until managed on GitHub |
+| OpenRouter | Mask by default. Reveal only while the eye is held. Autosave a complete key for this OS user. Incomplete input preserves the prior key. Clearing the field removes it. Saving does not establish that the account has credits |
+| GitHub first setup | Use the built-in Atoe Game Studio OAuth client ID. No per-user developer setup. Never request a client secret or a GitHub password |
+| Log in with GitHub | Display a short code and launch the official device login page. Wait for approval, cancellation or expiry. Back cancels the pending login. Late results must not restore a cancelled connection |
+| Sign out of GitHub | Remove the local login. Explain that remote authorization, repositories and published games remain until managed on GitHub |
 | Permissions | Ask separately for publishing access. Explain the scope before consent. Cancelling leaves local work intact |
 
 Use an eligible human-created account. An adult can publish from their own account when the child cannot have one. Never automate personal account signup. The [setup guide](../README.md#github-setup) describes the initial registration.

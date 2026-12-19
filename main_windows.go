@@ -65,7 +65,7 @@ func busy(on bool) {
 	if on {
 		enabled = 0
 	}
-	for _, id := range []int{previous, nextGame, exitGame, publish, settings, create, play, talk, idea, apply, undo, secret, saveKey, forgetKey} {
+	for _, id := range []int{previous, nextGame, exitGame, publish, settings, create, play, talk, idea, apply, undo, secret, eye} {
 		win("EnableWindow", controls[id], enabled)
 	}
 	win("ShowWindow", controls[cancel], 0)
@@ -82,7 +82,19 @@ func busy(on bool) {
 }
 func proc(hwnd, msg, w, l uintptr) uintptr {
 	switch msg {
+	case 0x10:
+		flushKey()
+		return win("DefWindowProcW", hwnd, msg, w, l)
+	case 0x1c:
+		if w == 0 {
+			maskKey(true)
+		}
+		return win("DefWindowProcW", hwnd, msg, w, l)
 	case 0x111:
+		if int(w&65535) == secret && w>>16 == 0x300 {
+			keyEdited()
+			return 0
+		}
 		if l != 0 && w>>16 == 0 {
 			action(int(w & 65535))
 		}
@@ -150,15 +162,14 @@ func main() {
 	control(publish, "BUTTON", "↑  Publish", 65536, 24, 548, 182, 54)
 	control(settings, "BUTTON", "Settings", 65536, 456, 548, 198, 54)
 	control(keyHint, "STATIC", "OpenRouter key", 0, 24, 12, 630, 36)
-	control(secret, "EDIT", "", 0x8100a0, 24, 54, 630, 46)
+	control(secret, "EDIT", "", 0x8100a0, 24, 66, 540, 62)
 	send(secret, 0xc5, 512, 0)
-	control(saveKey, "BUTTON", "Save key", 65536, 24, 119, 304, 60)
-	control(forgetKey, "BUTTON", "Forget key", 65536, 350, 119, 304, 60)
-	control(githubHint, "STATIC", "GitHub client ID   •   Leave blank and tap Connect to register", 0, 24, 360, 640, 32)
-	control(clientID, "EDIT", "", 0x810080, 24, 401, 630, 42)
-	send(clientID, 0xc5, 64, 0)
-	control(connect, "BUTTON", "Connect GitHub", 65536, 24, 462, 304, 60)
-	control(disconnect, "BUTTON", "Disconnect", 65536, 350, 462, 304, 60)
+	maskKey(true)
+	control(eye, "BUTTON", "👁", 65536, 576, 66, 78, 62)
+	eyeProc = win("SetWindowLongPtrW", controls[eye], ^uintptr(3), syscall.NewCallback(eyeEvents))
+	control(keyNote, "STATIC", "", 0, 24, 146, 630, 56)
+	control(githubHint, "STATIC", "GitHub", 0, 24, 360, 630, 38)
+	control(connect, "BUTTON", "Log in with GitHub", 65536, 24, 412, 630, 80)
 
 	refresh()
 	win("ShowWindow", window, 1)
@@ -197,4 +208,28 @@ func stopTimer() { win("KillTimer", window, 1) }
 
 func confirm(title, text string) bool {
 	return win("MessageBoxW", window, uintptr(unsafe.Pointer(str(text))), uintptr(unsafe.Pointer(str(title))), 0x134) == 6
+}
+
+var eyeProc uintptr
+
+func maskKey(mask bool) {
+	var char uintptr
+	if mask {
+		char = '*'
+	}
+	send(secret, 0xcc, char, 0)
+	win("InvalidateRect", controls[secret], 0, 1)
+}
+func eyeEvents(hwnd, msg, w, l uintptr) uintptr {
+	switch msg {
+	case 0x201:
+		maskKey(false)
+	case 0x100:
+		if w == 32 {
+			maskKey(false)
+		}
+	case 0x202, 0x101, 0x215, 0x1f, 0x8, 0x18:
+		maskKey(true)
+	}
+	return win("CallWindowProcW", eyeProc, hwnd, msg, w, l)
 }

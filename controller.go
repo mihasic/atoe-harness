@@ -21,15 +21,13 @@ const (
 	undo
 	status
 	secret
-	saveKey
-	forgetKey
+	eye
+	keyNote
 	title
 	settings
 	cancel
 	keyHint
-	clientID
 	connect
-	disconnect
 	githubHint
 	publish
 	exitGame
@@ -89,7 +87,7 @@ func visible(id int) bool {
 		return true
 	}
 	if preferences {
-		return id == secret || id == saveKey || id == forgetKey || id >= keyHint && id <= githubHint
+		return id == secret || id == eye || id == keyNote || id >= keyHint && id <= githubHint
 	}
 	if selected < 0 {
 		if id == mascot {
@@ -221,42 +219,26 @@ func action(id int) {
 		refresh()
 	case publish:
 		publishGame()
-	case connect, disconnect:
-		githubAction(id, false)
-	case saveKey, forgetKey:
-		cancelLogin()
-		value := ""
-		if id == saveKey {
-			value = read(secret)
-			if !strings.HasPrefix(value, "sk-or-") || len(value) < 20 || len(value) > 512 || strings.ContainsAny(value, " \t\n\r") {
-				label(status, "Paste a valid OpenRouter key.")
-				return
-			}
-		}
-		label(secret, "")
-		if !storeCredential("OpenRouter", value) {
-			label(status, "Could not update secure storage.")
-			return
-		}
-		apiKey = ""
-		if id == saveKey {
-			label(status, "Key saved securely on this device.")
-		} else {
-			label(status, "Local key removed.")
-		}
+	case connect:
+		githubAction(false)
 	case settings:
 		cancelLogin()
+		flushKey()
 		preferences = !preferences
-		label(secret, "")
 		screen()
 		if preferences {
-			label(clientID, loadCredential("GitHubClient"))
-			if loadCredential("GitHub") != "" {
-				label(status, "GitHub login saved on this device.")
+			value := loadCredential("OpenRouter")
+			fillKey(value)
+			if value == "" {
+				label(keyNote, "Paste your key. Changes save automatically.")
 			} else {
-				label(status, "Voice and ideas are sent to OpenRouter.")
+				label(keyNote, "Saved on this device. Clear the field to remove.")
 			}
+			linked = loadCredential("GitHub") != ""
+			loginLabel()
+			label(status, "Voice and ideas are sent to OpenRouter.")
 		} else {
+			fillKey("")
 			refresh()
 		}
 	case cancel:
@@ -426,7 +408,7 @@ func initLibrary() error {
 func publishGame() {
 	token := loadCredential("GitHub")
 	if token == "" {
-		label(status, "Connect GitHub in Settings first.")
+		label(status, "Log in with GitHub in Settings first.")
 		return
 	}
 	pub := publisher{token}
@@ -445,7 +427,7 @@ func publishGame() {
 			if err == needAccess {
 				if confirm("Allow publishing?", "GitHub requires repo and workflow access for Pages. This can include private repositories. Use a dedicated account. Continue to GitHub?") {
 					action(settings)
-					githubAction(connect, true)
+					githubAction(true)
 				}
 				return
 			}

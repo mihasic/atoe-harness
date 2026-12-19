@@ -3,7 +3,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import "_cgo_export.h"
 
-enum { Previous=101, Next, Create, Play, Talk, Idea, Apply, Undo, Status, Secret, SaveKey, ForgetKey, Title, Settings, Cancel, Hint, ClientID, Connect, Disconnect, GithubHint, Publish, ExitGame, Chat, Slot0, Slot1, Slot2, Slot3, Mascot, MascotSmall, OptionA, OptionB, DelegateChoice, SkipChoice, Done=0x8001 };
+enum { Previous=101, Next, Create, Play, Talk, Idea, Apply, Undo, Status, Secret, Eye, KeyNote, Title, Settings, Cancel, Hint, Connect, GithubHint, Publish, ExitGame, Chat, Slot0, Slot1, Slot2, Slot3, Mascot, MascotSmall, OptionA, OptionB, DelegateChoice, SkipChoice, Done=0x8001 };
 static NSControl *widgets[134];
 
 static NSWindow *window;
@@ -97,11 +97,30 @@ int launch(const char *url) {
     return [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:[NSString stringWithUTF8String:url]]];
 }
 
-@interface Studio : NSObject <NSApplicationDelegate>
+@interface RevealButton : NSButton
+@property(nonatomic,strong) NSTextField *plain;
+@end
+@implementation RevealButton
+- (void)hideKey {
+    self.plain.hidden=YES;
+    self.plain.stringValue=@"";
+    widgets[Secret].hidden=widgets[Eye].hidden;
+}
+- (void)mouseDown:(NSEvent *)event {
+    self.plain.stringValue=widgets[Secret].stringValue;
+    self.plain.hidden=NO;
+    widgets[Secret].hidden=YES;
+    @try { [super mouseDown:event]; } @finally { [self hideKey]; }
+}
+@end
+
+@interface Studio : NSObject <NSApplicationDelegate,NSTextFieldDelegate>
 @end
 @implementation Studio
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { return YES; }
-- (void)applicationWillTerminate:(NSNotification *)note { endAudio(NULL); }
+- (void)applicationWillTerminate:(NSNotification *)note { studioEvent(Secret); endAudio(NULL); }
+- (void)applicationWillResignActive:(NSNotification *)note { [(RevealButton *)widgets[Eye] hideKey]; }
+- (void)controlTextDidChange:(NSNotification *)note { studioEvent(KeyNote); }
 - (void)press:(NSControl *)control { studioEvent((int)control.tag); }
 - (void)put:(NSControl *)control key:(int)key frame:(NSRect)rect {
     control.frame = rect;
@@ -190,15 +209,23 @@ int launch(const char *url) {
     [self put:hint key:Hint frame:NSMakeRect(24,453,560,36)];
     NSSecureTextField *key = [NSSecureTextField new];
     key.placeholderString = @"Paste a key to enable voice and AI";
-    [self put:key key:Secret frame:NSMakeRect(24,400,572,42)];
-    [self button:SaveKey text:@"Save key" frame:NSMakeRect(24,322,278,56)];
-    [self button:ForgetKey text:@"Forget key" frame:NSMakeRect(318,322,278,56)];
-    [self put:[NSTextField labelWithString:@"GitHub OAuth client ID  •  Leave blank and tap Connect to register"] key:GithubHint frame:NSMakeRect(24,222,572,24)];
-    NSTextField *client = [NSTextField textFieldWithString:@""];
-    client.placeholderString = @"Public client ID only";
-    [self put:client key:ClientID frame:NSMakeRect(24,174,572,42)];
-    [self button:Connect text:@"Connect GitHub" frame:NSMakeRect(24,96,278,56)];
-    [self button:Disconnect text:@"Disconnect" frame:NSMakeRect(318,96,278,56)];
+    key.delegate=self;
+    key.font=[NSFont systemFontOfSize:20];
+    [self put:key key:Secret frame:NSMakeRect(24,376,490,62)];
+    RevealButton *eye=[[RevealButton alloc] initWithFrame:NSZeroRect];
+    eye.image=[NSImage imageWithSystemSymbolName:@"eye" accessibilityDescription:@"Hold to show key"];
+    eye.bezelStyle=NSBezelStyleRegularSquare;
+    eye.toolTip=@"Hold to show key";
+    eye.plain=[NSTextField wrappingLabelWithString:@""];
+    eye.plain.frame=key.frame;
+    eye.plain.font=[NSFont monospacedSystemFontOfSize:14 weight:NSFontWeightRegular];
+    eye.plain.lineBreakMode=NSLineBreakByCharWrapping;
+    eye.plain.hidden=YES;
+    [window.contentView addSubview:eye.plain];
+    [self put:eye key:Eye frame:NSMakeRect(526,376,70,62)];
+    [self put:[NSTextField labelWithString:@""] key:KeyNote frame:NSMakeRect(24,326,572,38)];
+    [self put:[NSTextField labelWithString:@"GitHub"] key:GithubHint frame:NSMakeRect(24,222,572,24)];
+    [self button:Connect text:@"Log in with GitHub" frame:NSMakeRect(24,128,572,74)];
     window.initialFirstResponder = widgets[Create];
     studioEvent(0);
     [window center];

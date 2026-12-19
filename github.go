@@ -104,32 +104,23 @@ func cancelLogin() {
 		loginCancel()
 		loginCancel = nil
 		loginVersion++
-		label(connect, "Connect GitHub")
+		loginLabel()
 	}
 }
-func githubAction(id int, publishing bool) {
-	if id == disconnect {
-		cancelLogin()
-		if storeCredential("GitHub", "") {
-			label(status, "GitHub disconnected on this device.")
-		} else {
-			label(status, "Could not remove the GitHub login.")
-		}
-		return
-	}
+func githubAction(publishing bool) {
 	if loginCancel != nil {
 		cancelLogin()
 		label(status, "Login cancelled.")
 		return
 	}
-	appID := read(clientID)
-	if appID == "" {
-		openURL("https://github.com/settings/applications/new")
-		label(status, "Enable device flow, then paste the public client ID.")
-		return
-	}
-	if !clientPattern.MatchString(appID) || !storeCredential("GitHubClient", appID) {
-		label(status, "Check your GitHub OAuth client ID.")
+	if linked && !publishing {
+		if storeCredential("GitHub", "") {
+			linked = false
+			loginLabel()
+			label(status, "Signed out on this device.")
+		} else {
+			label(status, "Could not remove the GitHub login.")
+		}
 		return
 	}
 	ctx, stop := context.WithCancel(context.Background())
@@ -138,7 +129,7 @@ func githubAction(id int, publishing bool) {
 	label(connect, "Cancel login")
 	label(status, "Starting GitHub login…")
 	go func() {
-		token, user, err := authorize(ctx, appID, publishing, func(code string) {
+		token, user, err := authorize(ctx, githubClientID, publishing, func(code string) {
 			onUI(func() {
 				if version != loginVersion {
 					return
@@ -153,13 +144,15 @@ func githubAction(id int, publishing bool) {
 			}
 			cancelLogin()
 			if err != nil {
-				label(status, "Login failed. Check device flow and try again.")
+				label(status, "Login failed or expired. Please try again.")
 				return
 			}
 			if !storeCredential("GitHub", token) {
 				label(status, "Could not save your GitHub login.")
 				return
 			}
+			linked = true
+			loginLabel()
 			label(status, "Connected to GitHub as @"+user)
 		})
 	}()

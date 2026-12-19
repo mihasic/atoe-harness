@@ -45,6 +45,10 @@ func studioEvent(id C.int) {
 	case 0:
 
 		refresh()
+	case secret:
+		flushKey()
+	case keyNote:
+		keyEdited()
 	case done:
 		finish()
 	default:

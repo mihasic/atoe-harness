@@ -11,7 +11,7 @@ Start with an empty disposable user profile, a standard Windows x64 account, a W
 | A01 | Extract the Windows ZIP into a writable folder and run Atoe without internet, Git, Node or admin access | My games opens with Poepsik, New game and Settings. No account or microphone prompt |
 | A02 | Create five games, exit each and navigate back to the first | Unique large buttons, four per page. Page controls only appear where useful. No Publish on home |
 | A03 | Edit one game, switch projects, quit and restart | Saved game restored. Other projects unchanged. No raw chat restored after quit |
-| A04 | Open Settings from home and during a question. Enter a key, save, reopen, then forget it | Key is masked and cleared. No key in project files. Back restores the originating view |
+| A04 | Open Settings from home and during a question. Paste a synthetic key, reopen, hold and release the eye, try an incomplete replacement, then clear the field | Key autosaves and stays masked except during the hold. Partial replacements are ignored. Clearing removes it. No key in project files. Back restores the originating view |
 | A05 | Deny microphone access. Then grant access, record and cancel | Typing remains possible. Cancel discards the buffer without sending it |
 | A06 | Speak a mixed-language instruction. Test manual stop and automatic timeout separately | At most one translation per recording. Draft preserves intent, negation, numbers and fictional names. No edit before Make it! |
 | A07 | Double tap Make it! on “make it faster” | One edit, one save, no technical question. All unrelated settings retained |
