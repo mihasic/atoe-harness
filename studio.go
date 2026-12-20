@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -73,18 +74,46 @@ func load(path string) ([]Project, error) {
 	}
 	return ps, nil
 }
-func save(path string, ps []Project) error {
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func isSkippedWorkspaceDir(name string) bool {
+	switch name {
+	case ".git", ".atoe", "node_modules", "dist", "build":
+		return true
+	}
+	return false
+}
+
+func hasBuildScript(ws string) bool {
+	pkgBytes, err := os.ReadFile(filepath.Join(ws, "package.json"))
+	if err != nil {
+		return false
+	}
+	var pkg struct {
+		Scripts map[string]string `json:"scripts"`
+	}
+	return json.Unmarshal(pkgBytes, &pkg) == nil && pkg.Scripts["build"] != ""
+}
+
+func save(path string, ps []Project) error {
 	b, e := json.Marshal(ps)
 	if e != nil {
 		return e
 	}
-	if e = os.WriteFile(path+".tmp", b, 0600); e != nil {
-		return e
-	}
-	return os.Rename(path+".tmp", path)
+	return writeFileAtomic(path, b, 0600)
 }
 
 var route = regexp.MustCompile(`^([[:alnum:]_-]+/)*[[:alnum:]_-]+/?$`)
@@ -136,11 +165,27 @@ func preview(g Game) (string, func(), error) {
 
 type object = map[string]any
 
-var apiKey string
+var (
+	apiKeyMu sync.RWMutex
+	apiKey   string
+)
+
+func getAPIKey() string {
+	apiKeyMu.RLock()
+	defer apiKeyMu.RUnlock()
+	return apiKey
+}
+
+func setAPIKey(k string) {
+	apiKeyMu.Lock()
+	apiKey = k
+	apiKeyMu.Unlock()
+}
+
 var client = &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func post(endpoint string, body object, out any) error {
-	key := apiKey
+	key := getAPIKey()
 	if key == "" {
 		return errors.New("missing key")
 	}
@@ -165,6 +210,31 @@ func post(endpoint string, body object, out any) error {
 	}
 	return json.NewDecoder(io.LimitReader(res.Body, 128<<10)).Decode(out)
 }
+func chatComplete(model string, maxTokens int, messages []object, extra object) (string, error) {
+	body := object{
+		"model":      model,
+		"max_tokens": maxTokens,
+		"messages":   messages,
+	}
+	for k, v := range extra {
+		body[k] = v
+	}
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := post("chat/completions", body, &out); err != nil {
+		return "", err
+	}
+	if len(out.Choices) == 0 {
+		return "", errors.New("empty model response")
+	}
+	return strings.TrimSpace(out.Choices[0].Message.Content), nil
+}
+
 func change(g Game, idea string) (Game, error) {
 	next, _, err := editWithMemory(g, idea, "{}")
 	return next.Game, err
@@ -175,18 +245,15 @@ func editWithMemory(g Game, idea, hints string) (editProposal, *question, error)
 		return editProposal{Game: g}, nil, ignoredIdea
 	}
 	current, _ := json.Marshal(g)
-	var out struct {
-		Choices []struct{ Message struct{ Content string } }
-	}
-	err := post("chat/completions", object{"model": "z-ai/glm-5.3-flash", "max_tokens": 1600, "response_format": object{"type": "json_object"}, "messages": []object{
+	content, err := chatComplete("z-ai/glm-5.3-flash", 1600, []object{
 		{"role": "system", "content": instructions + memoryPrompt(hints) + "Active task: game settings and memory review only. No coding tools. Edit this 3D dodge game using mixed Russian, Dutch, Ukrainian or English. Return ONLY complete JSON with the same game keys plus optional Memory or Choice, retaining unrelated fields. Sky, Player, Obstacle are #rrggbb. Shape ship|ball|cube. Integers Speed 4..30, Lanes 3..9, Spacing 6..20. If impossible return unchanged. Current: " + string(current)},
 		{"role": "user", "content": idea},
-	}}, &out)
+	}, object{"response_format": object{"type": "json_object"}})
 	if err != nil {
 		return editProposal{Game: g}, nil, err
 	}
 	var next editProposal
-	if len(out.Choices) == 0 || json.Unmarshal([]byte(out.Choices[0].Message.Content), &next) != nil || !next.valid() {
+	if json.Unmarshal([]byte(content), &next) != nil || !next.valid() {
 		return editProposal{Game: g}, nil, errors.New("invalid edit")
 	}
 	if next.Choice != nil {
@@ -265,7 +332,7 @@ func translateWAV(wav []byte) (string, error) {
 	if len(wav) <= 44 {
 		return "", errors.New("no audio recorded")
 	}
-	key := apiKey
+	key := getAPIKey()
 	if key == "" {
 		return "", errors.New("missing key")
 	}

@@ -10,7 +10,7 @@ var policy embed.FS
 
 func guidance() string {
 	var b strings.Builder
-	for _, file := range []string{"harness", "game-design", "threejs", "publication", "choices"} {
+	for _, file := range []string{"harness", "game-design", "threejs", "publication", "choices", "playwright"} {
 		data, err := policy.ReadFile("guidance/" + file + ".md")
 		if err != nil {
 			panic(err)

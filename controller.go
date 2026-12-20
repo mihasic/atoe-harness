@@ -286,10 +286,10 @@ func action(id int) {
 				return
 			}
 		}
-		if apiKey == "" {
-			apiKey = loadCredential("OpenRouter")
+		if getAPIKey() == "" {
+			setAPIKey(loadCredential("OpenRouter"))
 		}
-		if apiKey == "" {
+		if getAPIKey() == "" {
 			label(status, "Ask a grown-up to set up voice and AI.")
 			return
 		}

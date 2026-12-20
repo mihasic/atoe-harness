@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,8 +26,11 @@ const (
 )
 
 var (
-	agentLogger   func(format string, args ...any)
-	agentProgress func(line string)
+	agentLogger     func(format string, args ...any)
+	agentProgress   func(line string)
+	webClient       = &http.Client{Timeout: 30 * time.Second}
+	systemBrowserMu sync.Once
+	systemBrowser   string
 )
 
 func logAgent(format string, args ...any) {
@@ -72,8 +76,7 @@ func projectWorkspace(projectName string) string {
 	return dir
 }
 
-func agentTools() []object {
-	return []object{
+var agentTools = []object{
 		{
 			"type": "function",
 			"function": object{
@@ -217,7 +220,6 @@ func agentTools() []object {
 				},
 			},
 		},
-	}
 }
 
 func resolvePath(workspace, p string) string {
@@ -242,6 +244,10 @@ func agentEnv() []string {
 			extraPaths = append(extraPaths, gitCmd)
 		}
 	}
+	env = append(env, "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1")
+	if browser := cachedSystemBrowser(); browser != "" {
+		env = append(env, "ATOE_BROWSER_PATH="+browser)
+	}
 	if len(extraPaths) == 0 {
 		return env
 	}
@@ -254,6 +260,47 @@ func agentEnv() []string {
 		}
 	}
 	return append(env, "PATH="+prefix)
+}
+
+func cachedSystemBrowser() string {
+	systemBrowserMu.Do(func() {
+		systemBrowser = findSystemBrowser()
+	})
+	return systemBrowser
+}
+
+func findSystemBrowser() string {
+	var candidates []string
+	if runtime.GOOS == "darwin" {
+		candidates = []string{
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+			"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+			"/Applications/Chromium.app/Contents/MacOS/Chromium",
+		}
+	} else if runtime.GOOS == "windows" {
+		for _, base := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("LocalAppData")} {
+			if base == "" {
+				continue
+			}
+			candidates = append(candidates,
+				filepath.Join(base, "Google", "Chrome", "Application", "chrome.exe"),
+				filepath.Join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
+				filepath.Join(base, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+			)
+		}
+	}
+	for _, p := range candidates {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	for _, bin := range []string{"google-chrome", "chromium", "msedge", "chrome"} {
+		if p, err := exec.LookPath(bin); err == nil {
+			return p
+		}
+	}
+	return ""
 }
 
 func execShellCommand(workspace, command, cwd string) string {
@@ -458,7 +505,7 @@ func executeTool(workspace, name, rawArgs string) string {
 			return "error: " + err.Error()
 		}
 		req.Header.Set("User-Agent", "Atoe/"+appVersion())
-		res, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+		res, err := webClient.Do(req)
 		if err != nil {
 			return "error: " + err.Error()
 		}
@@ -476,8 +523,7 @@ func executeTool(workspace, name, rawArgs string) string {
 				return nil
 			}
 			if d.IsDir() {
-				switch d.Name() {
-				case "node_modules", "dist", "build", ".git", ".atoe":
+				if isSkippedWorkspaceDir(d.Name()) {
 					return filepath.SkipDir
 				}
 				return nil
@@ -556,25 +602,29 @@ func compactHistory(history []object) []object {
 }
 
 func helperTranslate(text, instruction string) (string, error) {
-	var out struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
+	return chatComplete(helperModel, 1000, []object{
+		{"role": "system", "content": instruction},
+		{"role": "user", "content": text},
+	}, nil)
+}
+
+func runTranslatedAgentTurn(workspace string, baseHistory []object, userText string) (string, []object, error) {
+	enPrompt, err := helperTranslate(userText, "Translate this game-development request into clear English. Return ONLY the English translation.")
+	if err != nil || enPrompt == "" {
+		return "", baseHistory, errors.New("translate failed")
 	}
-	err := post("chat/completions", object{
-		"model":      helperModel,
-		"max_tokens": 1000,
-		"messages": []object{
-			{"role": "system", "content": instruction},
-			{"role": "user", "content": text},
-		},
-	}, &out)
-	if err != nil || len(out.Choices) == 0 {
-		return "", errors.New("translate failed")
+	trHistory := append(append([]object{}, baseHistory...), object{"role": "user", "content": enPrompt})
+	reply, newHistory, err := runAgentLoop(workspace, trHistory)
+	if err != nil {
+		return "", baseHistory, err
 	}
-	return strings.TrimSpace(out.Choices[0].Message.Content), nil
+	if strings.TrimSpace(reply) == "" {
+		reply = "Done! Press Play to try your game."
+	}
+	if localized, lErr := helperTranslate(reply, "Translate this short friendly game-builder reply into the same language as this user message: "+userText+"\nKeep Markdown formatting. Return ONLY the translated reply."); lErr == nil && localized != "" {
+		reply = localized
+	}
+	return reply, newHistory, nil
 }
 
 func runAgentTurn(workspace, projectName string, history []object, userText string) (string, []object, error) {
@@ -592,6 +642,7 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 				"- Atoe automatically commits after every applied change. You can use `git log --oneline -n 10`, `git diff`, or `git revert` / `git checkout` via `run_command` whenever the user asks to undo, revert, or inspect previous changes.\n"+
 				"- When published to GitHub Pages, this entire project repository (full source code plus its `.github/workflows/pages.yml` deployment pipeline) is pushed to its own kebab-case GitHub repository.\n"+
 				"- If a project uses a build step (e.g. Vite), run `npm run build` so `dist/index.html` is ready for the Play button.\n"+
+				"- When needed to verify gameplay, controls, or bug fixes, you can run headless Playwright browser tests using `playwright-core` with the system browser (`process.env.ATOE_BROWSER_PATH`, `channel: 'chrome'`, or `channel: 'msedge'`; `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` is pre-set).\n"+
 				"- For Dutch, Ukrainian, Russian, or any non-English translation or game UI text, ALWAYS call the `translate_text` tool instead of guessing translations yourself.\n"+
 				"- Speak warmly and simply like a helpful creative partner for a kid. Avoid technical jargon unless asked. Always reply in the EXACT same language the user used (Dutch, Russian, Ukrainian, or English).\n"+
 				"- After performing any action, always end with a short, clear 1-2 sentence summary of what you did.\n\n"+
@@ -629,50 +680,24 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 	}
 
 	if needsTranslation {
-		if enPrompt, tErr := helperTranslate(userText, "Translate this game-development request into clear English. Return ONLY the English translation."); tErr == nil && enPrompt != "" {
-			trHistory := append(append([]object{}, history...), object{"role": "user", "content": enPrompt})
-			reply, newHistory, err := runAgentLoop(workspace, trHistory)
-			if err == nil {
-				if strings.TrimSpace(reply) == "" {
-					reply = "Done! Press Play to try your game."
-				}
-				if localized, lErr := helperTranslate(reply, "Translate this short friendly game-builder reply into the same language as this user message: "+userText+"\nKeep Markdown formatting. Return ONLY the translated reply."); lErr == nil && localized != "" {
-					reply = localized
-				}
-				return reply, newHistory, nil
-			}
-		}
+		return runTranslatedAgentTurn(workspace, history, userText)
 	}
 
-	history = append(history, object{"role": "user", "content": userText})
-
-	reply, newHistory, err := runAgentLoop(workspace, history)
+	rawHistory := append(append([]object{}, history...), object{"role": "user", "content": userText})
+	reply, newHistory, err := runAgentLoop(workspace, rawHistory)
 	if err == nil && strings.TrimSpace(reply) != "" {
 		return reply, newHistory, nil
 	}
 
-	// Fallback for Dutch/Ukrainian/other languages when primary model returns empty or fails:
-	// translate prompt to English, run coding agent, and translate reply back to user's language.
-	enPrompt, tErr := helperTranslate(userText, "Translate this game-development request into clear English. Return ONLY the English translation.")
-	if tErr != nil || enPrompt == "" {
-		if err != nil {
-			return "", history, err
-		}
-		return "I'm ready! Tell me what you'd like to build or change in your game.", newHistory, nil
+	// Fallback when primary model returns empty or fails on non-English input.
+	trReply, trHistory, trErr := runTranslatedAgentTurn(workspace, history, userText)
+	if trErr == nil {
+		return trReply, trHistory, nil
 	}
-	retryHistory := append([]object{}, history[:len(history)-1]...)
-	retryHistory = append(retryHistory, object{"role": "user", "content": enPrompt})
-	reply, newHistory, err = runAgentLoop(workspace, retryHistory)
 	if err != nil {
 		return "", history, err
 	}
-	if strings.TrimSpace(reply) == "" {
-		reply = "Done! Press Play to try your game."
-	}
-	if localized, lErr := helperTranslate(reply, "Translate this short friendly game-builder reply into the same language as this user message: "+userText+"\nKeep Markdown formatting. Return ONLY the translated reply."); lErr == nil && localized != "" {
-		reply = localized
-	}
-	return reply, newHistory, nil
+	return "I'm ready! Tell me what you'd like to build or change in your game.", newHistory, nil
 }
 
 func runAgentLoop(workspace string, history []object) (string, []object, error) {
@@ -692,7 +717,7 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 			"model":      agentModel,
 			"max_tokens": 16384,
 			"messages":   history,
-			"tools":      agentTools(),
+			"tools":      agentTools,
 		}, &out)
 		if err != nil {
 			return "", history, err
@@ -755,20 +780,9 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 		"role":    "user",
 		"content": "Summarize concisely in 1-2 friendly sentences (in the same language as my original request) what you just completed.",
 	})
-	var finalOut struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
 	reply := "Done! Press **Play** to try your game."
-	if err := post("chat/completions", object{
-		"model":      agentModel,
-		"max_tokens": 600,
-		"messages":   summaryHistory,
-	}, &finalOut); err == nil && len(finalOut.Choices) > 0 && strings.TrimSpace(finalOut.Choices[0].Message.Content) != "" {
-		reply = strings.TrimSpace(finalOut.Choices[0].Message.Content)
+	if summary, err := chatComplete(agentModel, 600, summaryHistory, nil); err == nil && summary != "" {
+		reply = summary
 	}
 	if len(toolLog) > 0 {
 		reply += fmt.Sprintf("\n\n[[actions:%d|%s]]", len(toolLog), strings.Join(toolLog, ", "))

@@ -15,25 +15,13 @@ func classifyChoice(contextText, question string, choices []string) (string, err
 	if len(choices) == 0 {
 		return "", errors.New("no choices")
 	}
-	var out struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
 	prompt := "Question: " + question + "\nOptions: " + strings.Join(choices, ", ") + "\nContext:\n" + contextText + "\nRespond with ONLY one exact option."
-	err := post("chat/completions", object{
-		"model":      classifierModel,
-		"max_tokens": 16,
-		"messages": []object{
-			{"role": "user", "content": prompt},
-		},
-	}, &out)
-	if err != nil || len(out.Choices) == 0 {
-		return "", errors.New("classifier unavailable")
+	ans, err := chatComplete(classifierModel, 16, []object{
+		{"role": "user", "content": prompt},
+	}, nil)
+	if err != nil {
+		return "", err
 	}
-	ans := strings.TrimSpace(out.Choices[0].Message.Content)
 	lowerAns := strings.ToLower(ans)
 	for _, c := range choices {
 		if strings.ToLower(c) == lowerAns || strings.Contains(lowerAns, strings.ToLower(c)) {

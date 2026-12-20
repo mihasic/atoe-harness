@@ -10,11 +10,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -33,8 +34,6 @@ var sensitive = regexp.MustCompile(`(?i)(sk-or-|github_pat_|gh[pousr]_[a-z0-9]{2
 var failed = errors.New("GitHub request failed. Check access and retry.")
 var conflict = errors.New("Remote changed. Stopped to protect your work.")
 var needAccess = errors.New("Publishing permission needed.")
-
-func newRepo() string { return "atoe-" + strings.ToLower(rand.Text()[:12]) }
 
 // repoSlug converts a project name into a clean kebab-case GitHub repository name.
 func repoSlug(projectName string) string {
@@ -82,70 +81,40 @@ func snapshot(g Game) (map[string]string, error) {
 }
 
 func pagesWorkflowForWorkspace(ws string) string {
-	pkgBytes, err := os.ReadFile(filepath.Join(ws, "package.json"))
-	if err == nil {
-		var pkg struct {
-			Scripts map[string]string `json:"scripts"`
-		}
-		if json.Unmarshal(pkgBytes, &pkg) == nil && pkg.Scripts["build"] != "" {
-			outDir := "dist"
-			if _, err := os.Stat(filepath.Join(ws, "build", "index.html")); err == nil {
-				if _, distErr := os.Stat(filepath.Join(ws, "dist", "index.html")); distErr != nil {
-					outDir = "build"
-				}
-			}
-			return fmt.Sprintf(`name: Publish game
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-concurrency:
-  group: pages
-  cancel-in-progress: false
-jobs:
-  build-and-deploy:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
+	jobName := "deploy"
+	buildSteps := ""
+	publishPath := "."
+
+	if hasBuildScript(ws) {
+		jobName = "build-and-deploy"
+		buildSteps = `      - uses: actions/setup-node@v4
         with:
           node-version: 20
       - name: Install dependencies
         run: npm ci || npm install
       - name: Build project
         run: npm run build
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: %s
-      - uses: actions/deploy-pages@v4
-        id: deployment
-`, outDir)
+`
+		publishPath = "dist"
+		if _, err := os.Stat(filepath.Join(ws, "build", "index.html")); err == nil {
+			if _, distErr := os.Stat(filepath.Join(ws, "dist", "index.html")); distErr != nil {
+				publishPath = "build"
+			}
+		}
+	} else {
+		for _, sub := range []string{"site", "public"} {
+			if _, err := os.Stat(filepath.Join(ws, sub, "index.html")); err == nil {
+				publishPath = sub
+				break
+			}
+		}
+		if publishPath == "site" {
+			if workflow, err := policy.ReadFile("pages.yml"); err == nil {
+				return string(workflow)
+			}
 		}
 	}
 
-	publishPath := "."
-	for _, sub := range []string{"site", "public"} {
-		if _, err := os.Stat(filepath.Join(ws, sub, "index.html")); err == nil {
-			publishPath = sub
-			break
-		}
-	}
-	if publishPath == "site" {
-		if workflow, err := policy.ReadFile("pages.yml"); err == nil {
-			return string(workflow)
-		}
-	}
 	return fmt.Sprintf(`name: Publish game
 on:
   push:
@@ -159,7 +128,7 @@ concurrency:
   group: pages
   cancel-in-progress: false
 jobs:
-  deploy:
+  %s:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
@@ -169,13 +138,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/configure-pages@v5
+%s      - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: %s
       - uses: actions/deploy-pages@v4
         id: deployment
-`, publishPath)
+`, jobName, buildSteps, publishPath)
 }
 
 func isTextContent(b []byte) bool {
@@ -195,8 +164,7 @@ func workspaceSnapshot(ws string, g Game) (map[string][]byte, error) {
 				}
 				name := d.Name()
 				if d.IsDir() {
-					switch name {
-					case ".git", ".atoe", "node_modules", "dist", "build":
+					if isSkippedWorkspaceDir(name) {
 						return filepath.SkipDir
 					}
 					return nil
@@ -213,11 +181,6 @@ func workspaceSnapshot(ws string, g Game) (map[string][]byte, error) {
 					return err
 				}
 				rel = filepath.ToSlash(rel)
-				if rel == ".gitignore" || strings.HasPrefix(rel, ".git/") {
-					if rel != ".gitignore" {
-						return nil
-					}
-				}
 				b, err := os.ReadFile(p)
 				if err != nil {
 					return err
@@ -371,12 +334,7 @@ func (p publisher) push(owner string, r Remote, ws string, g Game, checkpoint fu
 			if _, ok := files[".github/workflows/pages.yml"]; ok {
 				initPath = ".github/workflows/pages.yml"
 			} else {
-				paths := make([]string, 0, len(files))
-				for k := range files {
-					paths = append(paths, k)
-				}
-				sort.Strings(paths)
-				initPath = paths[0]
+				initPath = slices.Sorted(maps.Keys(files))[0]
 			}
 		}
 		var init struct{ Commit struct{ SHA string } }
@@ -413,11 +371,7 @@ func (p publisher) push(owner string, r Remote, ws string, g Game, checkpoint fu
 		return errors.New("Could not enable Pages. Check repository settings.")
 	}
 
-	paths := make([]string, 0, len(files))
-	for k := range files {
-		paths = append(paths, k)
-	}
-	sort.Strings(paths)
+	paths := slices.Sorted(maps.Keys(files))
 
 	entries := make([]object, 0, len(paths))
 	for _, path := range paths {

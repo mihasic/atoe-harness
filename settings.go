@@ -60,7 +60,7 @@ func flushKey() {
 		return
 	}
 	keyDirty = false
-	apiKey = ""
+	setAPIKey("")
 	if value == "" {
 		label(keyNote, "Key removed.")
 	} else {

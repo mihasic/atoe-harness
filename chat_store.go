@@ -45,16 +45,30 @@ func saveSession(workspace string, s persistedSession) {
 	if len(s.Messages) > 200 {
 		s.Messages = s.Messages[len(s.Messages)-200:]
 	}
-	p := sessionPath(workspace)
-	_ = os.MkdirAll(filepath.Dir(p), 0700)
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return
 	}
-	tmp := p + ".tmp"
-	if os.WriteFile(tmp, b, 0600) == nil {
-		_ = os.Rename(tmp, p)
+	_ = writeFileAtomic(sessionPath(workspace), b, 0600)
+}
+
+func persistChatTurn(ws string, msgs []chatMessage, userText, reply string) {
+	snapshotMsgs := append([]chatMessage(nil), msgs...)
+	sessionMu.Lock()
+	p := sessionPath(ws)
+	var sess persistedSession
+	if raw, err := os.ReadFile(p); err == nil {
+		_ = json.Unmarshal(raw, &sess)
 	}
+	sess.Messages = snapshotMsgs
+	if len(sess.Messages) > 200 {
+		sess.Messages = sess.Messages[len(sess.Messages)-200:]
+	}
+	if b, err := json.MarshalIndent(sess, "", "  "); err == nil {
+		_ = writeFileAtomic(p, b, 0600)
+	}
+	sessionMu.Unlock()
+	maintainSessionAsync(ws, snapshotMsgs, userText, reply)
 }
 
 func hashText(s string) string {
@@ -67,7 +81,6 @@ func hashText(s string) string {
 func maintainSessionAsync(workspace string, msgs []chatMessage, lastUser, lastAssistant string) {
 	go func() {
 		sess := loadSession(workspace)
-		sess.Messages = msgs
 
 		// 1. Background auto-compaction (keeps resumed chats compact & fast)
 		if len(msgs) >= 4 {
@@ -108,6 +121,24 @@ func maintainSessionAsync(workspace string, msgs []chatMessage, lastUser, lastAs
 			sess.MemoryHash = hashText(sess.Memory)
 		}
 
-		saveSession(workspace, sess)
+		// Merge only Summary/Memory/MemoryHash into the latest session on disk so
+		// we never overwrite newer Messages or resurrect a cleared session.
+		sessionMu.Lock()
+		defer sessionMu.Unlock()
+		p := sessionPath(workspace)
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return
+		}
+		var latest persistedSession
+		if json.Unmarshal(raw, &latest) != nil {
+			return
+		}
+		latest.Summary = sess.Summary
+		latest.Memory = sess.Memory
+		latest.MemoryHash = sess.MemoryHash
+		if b, err := json.MarshalIndent(latest, "", "  "); err == nil {
+			_ = writeFileAtomic(p, b, 0600)
+		}
 	}()
 }

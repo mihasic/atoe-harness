@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"embed"
@@ -93,7 +94,7 @@ func newStudioServer() (*studioServer, error) {
 			b, _ := uiAssets.ReadFile("ui/index.html")
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
-			w.Write(bytesReplaceToken(b, token))
+			w.Write(bytes.ReplaceAll(b, []byte("__ATOE_TOKEN__"), []byte(token)))
 		}
 	})
 
@@ -112,14 +113,14 @@ func newStudioServer() (*studioServer, error) {
 			recorder.stop()
 			s.micActive = false
 		}
+		if s.ghLoginCancel != nil {
+			s.ghLoginCancel()
+			s.ghLoginCancel = nil
+		}
 		s.mu.Unlock()
 		srv.Close()
 	}
 	return s, nil
-}
-
-func bytesReplaceToken(b []byte, token string) []byte {
-	return []byte(strings.ReplaceAll(string(b), "__ATOE_TOKEN__", token))
 }
 
 func (s *studioServer) broadcastProgress(line string) {
@@ -230,10 +231,8 @@ func newestSourceMtime(ws string) time.Time {
 		if err != nil {
 			return nil
 		}
-		name := d.Name()
 		if d.IsDir() {
-			switch name {
-			case "dist", "build", "node_modules", ".git", ".atoe":
+			if isSkippedWorkspaceDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -247,14 +246,7 @@ func newestSourceMtime(ws string) time.Time {
 }
 
 func ensureFreshBuild(ws string) {
-	pkgBytes, err := os.ReadFile(filepath.Join(ws, "package.json"))
-	if err != nil {
-		return
-	}
-	var pkg struct {
-		Scripts map[string]string `json:"scripts"`
-	}
-	if json.Unmarshal(pkgBytes, &pkg) != nil || pkg.Scripts["build"] == "" {
+	if !hasBuildScript(ws) {
 		return
 	}
 	var outTime time.Time
@@ -268,14 +260,31 @@ func ensureFreshBuild(ws string) {
 		return
 	}
 	if _, err := os.Stat(filepath.Join(ws, "node_modules")); err != nil {
-		_ = executeTool(ws, "run_command", `{"command":"npm install"}`)
+		_ = execShellCommand(ws, "npm install", "")
 	}
-	_ = executeTool(ws, "run_command", `{"command":"npm run build"}`)
+	_ = execShellCommand(ws, "npm run build", "")
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
+}
+
+func (s *studioServer) respondTranscription(w http.ResponseWriter, fn func() (string, error)) {
+	key := loadCredential("OpenRouter")
+	if key == "" {
+		writeJSON(w, map[string]any{"error": "Add your OpenRouter key in Settings to use voice."})
+		return
+	}
+	setAPIKey(key)
+	s.mu.Unlock()
+	text, err := fn()
+	s.mu.Lock()
+	if err != nil {
+		writeJSON(w, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, map[string]any{"text": text})
 }
 
 func (s *studioServer) statePayload() map[string]any {
@@ -446,7 +455,7 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		writeJSON(w, s.statePayload())
 
 	case "play":
-		if selected < 0 {
+		if selected < 0 || selected >= len(library) {
 			writeJSON(w, map[string]any{"error": "No game selected."})
 			return
 		}
@@ -454,28 +463,32 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 			s.previewStop()
 			s.previewStop = nil
 		}
+		curGame := library[selected].current()
 		ws := projectWorkspace(library[selected].Name)
 		s.mu.Unlock()
 		ensureFreshBuild(ws)
 		s.mu.Lock()
+		var (
+			url  string
+			stop func()
+			err  error
+		)
 		for _, sub := range []string{"dist", "build", "public", "."} {
 			dir := filepath.Join(ws, sub)
-			if _, err := os.Stat(filepath.Join(dir, "index.html")); err == nil {
-				url, stop, err := previewDir(dir)
-				if err != nil {
-					writeJSON(w, map[string]any{"error": err.Error()})
-					return
-				}
-				s.previewStop = stop
-				openURL(url)
-				writeJSON(w, map[string]any{"url": url})
-				return
+			if _, statErr := os.Stat(filepath.Join(dir, "index.html")); statErr == nil {
+				url, stop, err = previewDir(dir)
+				break
 			}
 		}
-		url, stop, err := preview(library[selected].current())
+		if url == "" && err == nil {
+			url, stop, err = preview(curGame)
+		}
 		if err != nil {
 			writeJSON(w, map[string]any{"error": err.Error()})
 			return
+		}
+		if s.previewStop != nil {
+			s.previewStop()
 		}
 		s.previewStop = stop
 		openURL(url)
@@ -508,7 +521,7 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 			writeJSON(w, s.statePayload())
 			return
 		}
-		apiKey = key
+		setAPIKey(key)
 		idx := selected
 		projName := library[idx].Name
 		ws := projectWorkspace(projName)
@@ -535,15 +548,13 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 				prop, q, eErr := editWithMemory(curGame, text, "{}")
 				if eErr == nil && q == nil && prop.Game != curGame {
 					s.mu.Lock()
-					library[idx] = library[idx].add(prop.Game)
-					_ = save(path, library)
-					reply = formatGameMarkdown(prop.Game, curGame)
-					s.chatLog[idx] = append(s.chatLog[idx], chatMessage{Role: "assistant", Markdown: reply})
-					snapshotMsgs := append([]chatMessage(nil), s.chatLog[idx]...)
-					sess := loadSession(ws)
-					sess.Messages = snapshotMsgs
-					saveSession(ws, sess)
-					maintainSessionAsync(ws, snapshotMsgs, text, reply)
+					if idx < len(library) && library[idx].Name == projName {
+						library[idx] = library[idx].add(prop.Game)
+						_ = save(path, library)
+						reply = formatGameMarkdown(prop.Game, curGame)
+						s.chatLog[idx] = append(s.chatLog[idx], chatMessage{Role: "assistant", Markdown: reply})
+						persistChatTurn(ws, s.chatLog[idx], text, reply)
+					}
 					writeJSON(w, s.statePayload())
 					return
 				}
@@ -556,23 +567,20 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		}
 		s.mu.Lock()
 
-		if err != nil {
-			s.chatLog[idx] = append(s.chatLog[idx], chatMessage{
-				Role:     "assistant",
-				Markdown: fmt.Sprintf("Error: `%s`", err.Error()),
-			})
-		} else {
-			s.agentHistory[idx] = nextHist
-			s.chatLog[idx] = append(s.chatLog[idx], chatMessage{
-				Role:     "assistant",
-				Markdown: reply,
-			})
-			// Persist immediately and run auto-compaction + auto-memorization in background
-			snapshotMsgs := append([]chatMessage(nil), s.chatLog[idx]...)
-			sess := loadSession(ws)
-			sess.Messages = snapshotMsgs
-			saveSession(ws, sess)
-			maintainSessionAsync(ws, snapshotMsgs, text, reply)
+		if idx < len(library) && library[idx].Name == projName {
+			if err != nil {
+				s.chatLog[idx] = append(s.chatLog[idx], chatMessage{
+					Role:     "assistant",
+					Markdown: fmt.Sprintf("Error: `%s`", err.Error()),
+				})
+			} else {
+				s.agentHistory[idx] = nextHist
+				s.chatLog[idx] = append(s.chatLog[idx], chatMessage{
+					Role:     "assistant",
+					Markdown: reply,
+				})
+				persistChatTurn(ws, s.chatLog[idx], text, reply)
+			}
 		}
 		writeJSON(w, s.statePayload())
 
@@ -629,20 +637,7 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 			writeJSON(w, map[string]any{"error": "No audio captured from microphone."})
 			return
 		}
-		key := loadCredential("OpenRouter")
-		if key == "" {
-			writeJSON(w, map[string]any{"error": "Add your OpenRouter key in Settings to use voice."})
-			return
-		}
-		apiKey = key
-		s.mu.Unlock()
-		text, err := translateWAV(wav)
-		s.mu.Lock()
-		if err != nil {
-			writeJSON(w, map[string]any{"error": err.Error()})
-			return
-		}
-		writeJSON(w, map[string]any{"text": text})
+		s.respondTranscription(w, func() (string, error) { return translateWAV(wav) })
 
 	case "mic/stop":
 		if !s.micActive {
@@ -655,20 +650,7 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 			writeJSON(w, map[string]any{"error": "No audio captured from microphone."})
 			return
 		}
-		key := loadCredential("OpenRouter")
-		if key == "" {
-			writeJSON(w, map[string]any{"error": "Add your OpenRouter key in Settings to use voice."})
-			return
-		}
-		apiKey = key
-		s.mu.Unlock()
-		text, err := translate(pcm)
-		s.mu.Lock()
-		if err != nil {
-			writeJSON(w, map[string]any{"error": err.Error()})
-			return
-		}
-		writeJSON(w, map[string]any{"text": text})
+		s.respondTranscription(w, func() (string, error) { return translate(pcm) })
 
 	case "settings", "settings/openrouter":
 		if r.Method == "GET" {
@@ -705,7 +687,7 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 				writeJSON(w, map[string]any{"error": "Unable to save OpenRouter key in secure storage."})
 				return
 			}
-			apiKey = val
+			setAPIKey(val)
 		}
 		ghTok := strings.TrimSpace(req.GitHubToken)
 		if ghTok != "" {
@@ -830,13 +812,19 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 			writeJSON(w, map[string]any{"error": err.Error()})
 			return
 		}
-		repoName := library[idx].Remote.Repo
+		repoName := proj.Remote.Repo
+		sameProj := idx < len(library) && library[idx].Name == proj.Name
+		if sameProj {
+			repoName = library[idx].Remote.Repo
+		}
 		liveURL := "https://" + owner + ".github.io/" + repoName + "/"
 		repoURL := "https://github.com/" + owner + "/" + repoName
-		s.chatLog[idx] = append(s.chatLog[idx], chatMessage{
-			Role:     "assistant",
-			Markdown: fmt.Sprintf("Published **%s**! Your game will be live in about 1 minute at:\n\n%s\n\nSource & Pages pipeline: %s", proj.Name, liveURL, repoURL),
-		})
+		if sameProj {
+			s.chatLog[idx] = append(s.chatLog[idx], chatMessage{
+				Role:     "assistant",
+				Markdown: fmt.Sprintf("Published **%s**! Your game will be live in about 1 minute at:\n\n%s\n\nSource & Pages pipeline: %s", proj.Name, liveURL, repoURL),
+			})
+		}
 		writeJSON(w, map[string]any{"url": liveURL, "repo": repoURL, "message": "Published! Live at " + liveURL})
 
 	case "update":
