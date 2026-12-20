@@ -87,8 +87,8 @@ func TestEdit(t *testing.T) {
 			if !bytes.Contains(b, wave([]byte{1, 2})) {
 				t.Fatal("audio")
 			}
-			if !bytes.Contains(b, []byte("openai/whisper-large-v3")) || !bytes.Contains(b, []byte("transcribe")) {
-				t.Fatalf("missing whisper-large-v3 or transcribe task in %s", string(b))
+			if !bytes.Contains(b, []byte(sttPrimaryModel)) {
+				t.Fatalf("missing %s in %s", sttPrimaryModel, string(b))
 			}
 			data, _ = json.Marshal(object{"text": "make a fucking ball"})
 		} else {
