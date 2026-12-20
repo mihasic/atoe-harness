@@ -339,13 +339,188 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .game-card:fo
   word-break: break-word;
 }
 .live-progress {
-  margin-top: 6px;
+  margin-top: 8px;
   font-size: 11px;
   line-height: 1.45;
   color: var(--muted);
   opacity: 0.72;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+
+.poepsik-stage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 260px;
+}
+.poepsik-stage-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.poepsik-stage-avatar {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+}
+.poepsik-stage-avatar img {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid var(--accent);
+  background: var(--panel);
+}
+.poepsik-mood-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #0f172a;
+  border: 2px solid var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+}
+.poepsik-stage-avatar.stage-thinking img,
+.poepsik-stage-avatar.stage-planning img {
+  animation: poepsikBob 1.4s ease-in-out infinite;
+}
+.poepsik-stage-avatar.stage-working img,
+.poepsik-stage-avatar.stage-refining img {
+  animation: poepsikTinker 0.9s ease-in-out infinite;
+}
+.poepsik-stage-avatar.stage-verifying img {
+  animation: poepsikPulse 1.1s ease-in-out infinite;
+}
+@keyframes poepsikBob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes poepsikTinker {
+  0%, 100% { transform: rotate(-6deg); }
+  50% { transform: rotate(6deg); }
+}
+@keyframes poepsikPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.07); }
+}
+.poepsik-stage-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+}
+.poepsik-stage-toprow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.stage-stop-inline {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.stage-stop-inline:hover {
+  background: #ef4444;
+  color: #fff;
+}
+.stage-continue-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+.stage-continue-btn,
+.stage-stop-btn {
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+}
+.stage-continue-btn {
+  background: rgba(54, 218, 114, 0.2);
+  border: 2px solid #36da72;
+  color: #dcfce7;
+}
+.stage-continue-btn:hover {
+  background: #36da72;
+  color: #052e16;
+}
+.stage-stop-btn {
+  background: rgba(239, 68, 68, 0.18);
+  border: 2px solid #ef4444;
+  color: #fee2e2;
+}
+.stage-stop-btn:hover {
+  background: #ef4444;
+  color: #fff;
+}
+.poepsik-stage-label {
+  font-weight: 700;
+  font-size: 15px;
+}
+.stage-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 12px;
+}
+.stage-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255,255,255,0.06);
+  color: var(--muted);
+  border: 1px solid transparent;
+}
+.stage-pill.active {
+  background: rgba(56, 189, 248, 0.18);
+  color: #fff;
+  border-color: var(--accent);
+  font-weight: 700;
+}
+.stage-pill.done {
+  background: rgba(54, 218, 114, 0.16);
+  color: #86efac;
+}
+.stage-arrow {
+  color: var(--muted);
+  opacity: 0.5;
+  font-size: 11px;
+}
+.stage-tasks {
+  list-style: none;
+  margin: 2px 0 0 0;
+  padding: 6px 10px;
+  background: rgba(15, 23, 42, 0.45);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.stage-task {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.stage-task.done { opacity: 0.72; text-decoration: line-through; }
+.stage-task.active { color: #fff; font-weight: 600; }
+.stage-task.pending { color: var(--muted); }
 
 .choice-bar {
   display: flex;

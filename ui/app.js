@@ -1,10 +1,103 @@
 const token = document.body.dataset.token;
 const studioEvents = new EventSource("/api/events?token=" + encodeURIComponent(token));
 let progressLines = [];
+let currentStage = null;
+
+const STAGE_STEPS = [
+  { key: "planning", emoji: "🗺️", label: "Plan" },
+  { key: "working", emoji: "🛠️", label: "Build" },
+  { key: "verifying", emoji: "🧪", label: "Check" },
+  { key: "done", emoji: "🎉", label: "Done" },
+];
+
+function stageStepIndex(stage) {
+  if (stage === "thinking" || stage === "planning") return 0;
+  if (stage === "working" || stage === "refining") return 1;
+  if (stage === "verifying") return 2;
+  if (stage === "done") return 3;
+  return 0;
+}
+
+function renderLiveStageHTML() {
+  const st = currentStage || { stage: "thinking", emoji: "🧠", label: "Working on it..." };
+  const activeIdx = stageStepIndex(st.stage);
+  const pills = STAGE_STEPS.map((s, idx) => {
+    const cls = idx < activeIdx ? "done" : idx === activeIdx ? "active" : "pending";
+    return `<span class="stage-pill ${cls}">${s.emoji} ${s.label}</span>`;
+  }).join(`<span class="stage-arrow">→</span>`);
+
+  let tasksHTML = "";
+  if (st.tasks && st.tasks.length > 0) {
+    const items = st.tasks.map((t) => {
+      const icon = t.status === "done" ? "✅" : t.status === "active" ? "⚡" : t.status === "skipped" ? "⏭️" : "⏳";
+      return `<li class="stage-task ${escapeHTML(t.status || "pending")}"><span>${icon}</span><span>${escapeHTML(t.title)}</span></li>`;
+    }).join("");
+    tasksHTML = `<ul class="stage-tasks">${items}</ul>`;
+  }
+
+  const continueHTML = st.askContinue
+    ? `<div class="stage-continue-bar">
+         <button class="stage-continue-btn" onclick="window.__atoeContinue(true)">▶️ Keep Going</button>
+         <button class="stage-stop-btn" onclick="window.__atoeContinue(false)">⏹ Stop Here</button>
+       </div>`
+    : "";
+
+  const stopBtnHTML = st.stage !== "done" && !st.askContinue
+    ? `<button class="stage-stop-inline" title="Stop current action" onclick="window.__atoeStop()">⏹ Stop</button>`
+    : "";
+
+  const toolsHTML = progressLines.length > 0
+    ? `<div id="liveProgress" class="live-progress">${progressLines.map((l) => `<div>${escapeHTML(l)}</div>`).join("")}</div>`
+    : `<div id="liveProgress" class="live-progress"></div>`;
+
+  return `
+    <div id="liveStageCard" class="poepsik-stage-card">
+      <div class="poepsik-stage-head">
+        <div class="poepsik-stage-avatar stage-${escapeHTML(st.stage || "thinking")}">
+          <img src="/poepsik.png" alt="Poepsik">
+          <span class="poepsik-mood-badge">${escapeHTML(st.emoji || "✨")}</span>
+        </div>
+        <div class="poepsik-stage-info">
+          <div class="poepsik-stage-toprow">
+            <div class="poepsik-stage-label">${escapeHTML(st.label || "Working on it...")}</div>
+            ${stopBtnHTML}
+          </div>
+          <div class="stage-pills">${pills}</div>
+        </div>
+      </div>
+      ${continueHTML}
+      ${tasksHTML}
+      ${toolsHTML}
+    </div>`;
+}
+
+window.__atoeStop = async () => {
+  showToast("Stopping...");
+  await api("chat/stop", {});
+};
+
+window.__atoeContinue = async (keepGoing) => {
+  showToast(keepGoing ? "Keeping going!" : "Stopping here...");
+  await api("chat/continue", { continue: keepGoing });
+};
+
+function updateLiveStageUI() {
+  const card = document.getElementById("liveStageCard");
+  if (card) {
+    card.outerHTML = renderLiveStageHTML();
+  }
+}
 
 studioEvents.addEventListener("progress", (ev) => {
   const line = (ev.data || "").trim();
   if (!line) return;
+  if (line.startsWith("STAGE:")) {
+    try {
+      currentStage = JSON.parse(line.slice(6));
+      updateLiveStageUI();
+      return;
+    } catch (_) {}
+  }
   progressLines.push(line);
   if (progressLines.length > 3) progressLines = progressLines.slice(-3);
   const el = document.getElementById("liveProgress");
@@ -31,7 +124,7 @@ function escapeHTML(s) {
 
 function renderMarkdown(md) {
   if (md && md.includes('id="liveProgress"')) {
-    return `<p><em>Working on it...</em></p><div id="liveProgress" class="live-progress"></div>`;
+    return renderLiveStageHTML();
   }
   let html = escapeHTML(md || "");
   html = html.replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.trim()}</code></pre>`);
@@ -210,6 +303,7 @@ async function sendMessage() {
   input.value = "";
   autoResizeInput(input);
   progressLines = [];
+  currentStage = { stage: "thinking", emoji: "🧠", label: "Thinking about your idea..." };
   state.messages = (state.messages || []).concat([
     { role: "user", markdown: text },
     { role: "assistant", markdown: "_Working on it..._\n\n<div id=\"liveProgress\" class=\"live-progress\"></div>" },
@@ -217,6 +311,7 @@ async function sendMessage() {
   renderStudio();
   const res = await api("chat", { text });
   progressLines = [];
+  currentStage = null;
   if (res.error) showToast(res.error);
   state = res;
   renderStudio();

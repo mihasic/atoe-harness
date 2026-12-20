@@ -494,6 +494,18 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		openURL(url)
 		writeJSON(w, map[string]any{"url": url})
 
+	case "chat/stop":
+		stopActiveRun()
+		writeJSON(w, map[string]any{"ok": true})
+
+	case "chat/continue":
+		var req struct {
+			Continue bool `json:"continue"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req)
+		ok := respondContinue(req.Continue)
+		writeJSON(w, map[string]any{"ok": ok})
+
 	case "chat/clear":
 		if selected >= 0 && selected < len(library) {
 			ws := projectWorkspace(library[selected].Name)

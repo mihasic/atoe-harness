@@ -628,6 +628,8 @@ func runTranslatedAgentTurn(workspace string, baseHistory []object, userText str
 }
 
 func runAgentTurn(workspace, projectName string, history []object, userText string) (string, []object, error) {
+	ctx, endRun := beginActiveRun()
+	defer endRun()
 	if len(history) == 0 {
 		sess := loadSession(workspace)
 		sysPrompt := fmt.Sprintf(
@@ -683,9 +685,24 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 		return runTranslatedAgentTurn(workspace, history, userText)
 	}
 
+	if shouldPlanRequest(userText) {
+		reply, newHistory, err := runStagedRequest(ctx, workspace, history, userText)
+		if err == nil && strings.TrimSpace(reply) != "" {
+			return reply, newHistory, nil
+		}
+		if err != nil {
+			logAgent("staged request error (falling back): %v", err)
+		}
+	}
+
+	emitStage(StageEvent{
+		Stage: stageWorking,
+		Label: "Building your change...",
+	})
 	rawHistory := append(append([]object{}, history...), object{"role": "user", "content": userText})
-	reply, newHistory, err := runAgentLoop(workspace, rawHistory)
+	reply, newHistory, err := runAgentLoopBudget(ctx, workspace, rawHistory, defaultMaxRequestSteps, time.Now().Add(defaultMaxRequestTime))
 	if err == nil && strings.TrimSpace(reply) != "" {
+		emitStage(StageEvent{Stage: stageDone, Label: "Ready to play!"})
 		return reply, newHistory, nil
 	}
 
@@ -701,9 +718,44 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 }
 
 func runAgentLoop(workspace string, history []object) (string, []object, error) {
+	return runAgentLoopBudget(context.Background(), workspace, history, defaultMaxRequestSteps, time.Now().Add(defaultMaxRequestTime))
+}
+
+func runAgentLoopBudget(ctx context.Context, workspace string, history []object, maxSteps int, deadline time.Time) (string, []object, error) {
+	reply, newHistory, _, _, err := runAgentLoopDetailed(ctx, workspace, history, maxSteps, deadline, true)
+	return reply, newHistory, err
+}
+
+func runAgentLoopDetailed(ctx context.Context, workspace string, history []object, maxSteps int, deadline time.Time, enableVerify bool) (string, []object, int, []string, error) {
 	var toolLog []string
 	verifiedOnce := false
-	for step := 0; step < 40; step++ {
+	stepsUsed := 0
+	softStepAt := defaultSoftStepLimit
+	softTimeAt := time.Now().Add(defaultSoftTimeLimit)
+	for step := 0; step < maxSteps; step++ {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		if enableVerify && (step >= softStepAt || time.Now().After(softTimeAt)) {
+			if askContinueOrStop(ctx, nil, step, maxSteps) {
+				maxSteps += defaultContinueSteps
+				if !deadline.IsZero() {
+					deadline = deadline.Add(defaultContinueTime)
+				}
+				softStepAt = step + defaultContinueSteps
+				softTimeAt = time.Now().Add(defaultContinueTime)
+				emitStage(StageEvent{
+					Stage: stageWorking,
+					Label: "Keeping going on your game...",
+				})
+			} else {
+				break
+			}
+		}
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			break
+		}
+		stepsUsed = step + 1
 		logAgent("step %d: calling %s (history=%d)", step, agentModel, len(history))
 		var out struct {
 			Choices []struct {
@@ -720,23 +772,31 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 			"tools":      agentTools,
 		}, &out)
 		if err != nil {
-			return "", history, err
+			return "", history, stepsUsed, toolLog, err
 		}
 		if len(out.Choices) == 0 {
-			return "", history, errors.New("empty model response")
+			return "", history, stepsUsed, toolLog, errors.New("empty model response")
 		}
 		msg := out.Choices[0].Message
 		if len(msg.ToolCalls) == 0 {
 			content := strings.TrimSpace(msg.Content)
 			if content == "" && len(toolLog) == 0 {
-				return "", history, nil
+				return "", history, stepsUsed, toolLog, nil
 			}
 			// Jev-guided workflow check: after a coding/editing pass, ask typesafe/jev-latest
 			// whether the task looks complete or needs one quick verification/fix pass.
-			if !verifiedOnce && len(toolLog) > 0 && step < 34 {
+			if enableVerify && !verifiedOnce && len(toolLog) > 0 && step < maxSteps-6 {
 				verifiedOnce = true
+				emitStage(StageEvent{
+					Stage: stageVerifying,
+					Label: "Checking that everything works...",
+				})
 				checkCtx := "Tools run: " + strings.Join(toolLog, ", ") + "\nAgent reply: " + content
 				if verdict, cErr := classifyChoice(checkCtx, "Does this coding/editing task look complete, or does it need one more verification pass (e.g. missed files, untranslated UI strings, or missing build)?", []string{"complete", "needs_followup"}); cErr == nil && verdict == "needs_followup" {
+					emitStage(StageEvent{
+						Stage: stageRefining,
+						Label: "Polishing a few details...",
+					})
 					history = append(history,
 						object{"role": "assistant", "content": content},
 						object{"role": "user", "content": "Quick verification pass: use search_files to check if any files or UI strings were missed, fix them with edit_file, and run npm run build if applicable."},
@@ -746,7 +806,7 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 			}
 			history = append(history, object{"role": "assistant", "content": content})
 			reply := content
-			if len(toolLog) > 0 {
+			if len(toolLog) > 0 && enableVerify {
 				devTag := fmt.Sprintf("[[actions:%d|%s]]", len(toolLog), strings.Join(toolLog, ", "))
 				if reply != "" {
 					reply = reply + "\n\n" + devTag
@@ -754,7 +814,7 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 					reply = "Done! Press **Play** to try your game.\n\n" + devTag
 				}
 			}
-			return reply, history, nil
+			return reply, history, stepsUsed, toolLog, nil
 		}
 
 		history = append(history, object{
@@ -775,19 +835,23 @@ func runAgentLoop(workspace string, history []object) (string, []object, error) 
 			})
 		}
 	}
-	// Step cap reached: ask for one final friendly summary (no tools) instead of dumping raw tool names.
-	summaryHistory := append(append([]object{}, history...), object{
-		"role":    "user",
-		"content": "Summarize concisely in 1-2 friendly sentences (in the same language as my original request) what you just completed.",
-	})
+	// Step cap, deadline, or user stop reached: return a clean summary.
 	reply := "Done! Press **Play** to try your game."
-	if summary, err := chatComplete(agentModel, 600, summaryHistory, nil); err == nil && summary != "" {
-		reply = summary
+	if ctx != nil && ctx.Err() != nil {
+		reply = "Stopped! Everything built so far is saved — press **Play** or tell me what to do next."
+	} else {
+		summaryHistory := append(append([]object{}, history...), object{
+			"role":    "user",
+			"content": "Summarize concisely in 1-2 friendly sentences (in the same language as my original request) what you just completed.",
+		})
+		if summary, err := chatComplete(agentModel, 600, summaryHistory, nil); err == nil && summary != "" {
+			reply = summary
+		}
 	}
-	if len(toolLog) > 0 {
+	if len(toolLog) > 0 && enableVerify {
 		reply += fmt.Sprintf("\n\n[[actions:%d|%s]]", len(toolLog), strings.Join(toolLog, ", "))
 	}
-	return reply, history, nil
+	return reply, history, stepsUsed, toolLog, nil
 }
 
 func formatToolProgress(name, rawArgs string) string {
