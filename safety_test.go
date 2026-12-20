@@ -31,3 +31,25 @@ func TestKidIdeas(t *testing.T) {
 		t.Fatal("should ignore without request")
 	}
 }
+
+func TestStripTranscriptArtifacts(t *testing.T) {
+	for input, want := range map[string]string{
+		"Субтитры сделал DimaTorzok":                                   "",
+		"Субтитры создавал DimaTorzok.":                                 "",
+		"Редактор субтитров А.Семкин Корректор А.Егорова":               "",
+		"Сделай корабль синим. Субтитры сделал DimaTorzok.":             "Сделай корабль синим.",
+		"Добавь больше звёзд! Спасибо за просмотр!":                     "Добавь больше звёзд!",
+		"Подписывайтесь на мой канал!":                                  "",
+		"Subtitles by Amara.org community":                              "",
+		"Make it faster. Thanks for watching!":                          "Make it faster.",
+		"Ondertiteling door iemand":                                     "",
+		"(silence) maak de raket blauw [music]":                         "maak de raket blauw",
+		"Субтитри створив хтось. Зроби гру швидшою":                     "Зроби гру швидшою",
+		"Продолжение следует...":                                        "",
+	} {
+		got := cleanIdea(stripTranscriptArtifacts(input))
+		if got != want {
+			t.Errorf("cleanIdea(stripTranscriptArtifacts(%q)) = %q, want %q", input, got, want)
+		}
+	}
+}

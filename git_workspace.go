@@ -31,8 +31,10 @@ func ensureWorkspaceGit(ws string) bool {
 		return false
 	}
 	if _, err := os.Stat(filepath.Join(ws, ".git")); err != nil {
-		if _, err := runGit(ws, "init"); err != nil {
-			return false
+		if _, err := runGit(ws, "init", "-b", "main"); err != nil {
+			if _, err := runGit(ws, "init"); err != nil {
+				return false
+			}
 		}
 		_, _ = runGit(ws, "config", "user.name", "Atoe")
 		_, _ = runGit(ws, "config", "user.email", "atoe@users.noreply.github.com")

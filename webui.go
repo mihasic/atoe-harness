@@ -805,8 +805,9 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		}
 		idx := selected
 		proj := library[idx]
+		ws := projectWorkspace(proj.Name)
 		if proj.Remote.Repo == "" {
-			proj.Remote.Repo = newRepo()
+			proj.Remote.Repo = repoSlug(proj.Name)
 			library[idx].Remote = proj.Remote
 			_ = save(path, library)
 		}
@@ -814,7 +815,7 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		s.mu.Unlock()
 		owner, err := p.owner()
 		if err == nil {
-			err = p.push(owner, proj.Remote, proj.current(), func(next Remote) error {
+			err = p.push(owner, proj.Remote, ws, proj.current(), func(next Remote) error {
 				s.mu.Lock()
 				defer s.mu.Unlock()
 				if idx < len(library) {
@@ -829,12 +830,14 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 			writeJSON(w, map[string]any{"error": err.Error()})
 			return
 		}
-		liveURL := "https://" + owner + ".github.io/" + proj.Remote.Repo + "/"
+		repoName := library[idx].Remote.Repo
+		liveURL := "https://" + owner + ".github.io/" + repoName + "/"
+		repoURL := "https://github.com/" + owner + "/" + repoName
 		s.chatLog[idx] = append(s.chatLog[idx], chatMessage{
 			Role:     "assistant",
-			Markdown: fmt.Sprintf("Published **%s**! Your game will be live in about 1 minute at:\n\n%s", proj.Name, liveURL),
+			Markdown: fmt.Sprintf("Published **%s**! Your game will be live in about 1 minute at:\n\n%s\n\nSource & Pages pipeline: %s", proj.Name, liveURL, repoURL),
 		})
-		writeJSON(w, map[string]any{"url": liveURL, "message": "Published! Live at " + liveURL})
+		writeJSON(w, map[string]any{"url": liveURL, "repo": repoURL, "message": "Published! Live at " + liveURL})
 
 	case "update":
 		fresh := r.URL.Query().Get("fresh") == "1"

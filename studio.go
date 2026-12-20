@@ -214,18 +214,18 @@ func translate(pcm []byte) (string, error) {
 	return translateWAV(wave(pcm))
 }
 
-func translateWAV(wav []byte) (string, error) {
-	if len(wav) <= 44 {
-		return "", errors.New("no audio recorded")
-	}
-	key := apiKey
-	if key == "" {
-		return "", errors.New("missing key")
-	}
+const (
+	sttPrimaryModel  = "elevenlabs/scribe-v2"
+	sttFallbackModel = "openai/whisper-large-v3-turbo"
+)
+
+func transcribeWithModel(key, model string, wav []byte) (string, error) {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
-	_ = mw.WriteField("model", "openai/whisper-large-v3")
-	_ = mw.WriteField("task", "transcribe")
+	_ = mw.WriteField("model", model)
+	if strings.HasPrefix(model, "openai/whisper") {
+		_ = mw.WriteField("task", "transcribe")
+	}
 	part, err := mw.CreateFormFile("file", "audio.wav")
 	if err != nil {
 		return "", err
@@ -258,7 +258,25 @@ func translateWAV(wav []byte) (string, error) {
 	if err := json.NewDecoder(io.LimitReader(res.Body, 128<<10)).Decode(&out); err != nil {
 		return "", err
 	}
-	text := cleanIdea(out.Text)
+	return out.Text, nil
+}
+
+func translateWAV(wav []byte) (string, error) {
+	if len(wav) <= 44 {
+		return "", errors.New("no audio recorded")
+	}
+	key := apiKey
+	if key == "" {
+		return "", errors.New("missing key")
+	}
+	raw, err := transcribeWithModel(key, sttPrimaryModel, wav)
+	if err != nil {
+		raw, err = transcribeWithModel(key, sttFallbackModel, wav)
+		if err != nil {
+			return "", err
+		}
+	}
+	text := cleanIdea(stripTranscriptArtifacts(raw))
 	if text == "" {
 		return "", ignoredIdea
 	}

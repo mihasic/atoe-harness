@@ -414,9 +414,10 @@ func publishGame() {
 	pub := publisher{token}
 	index := selected
 	projects := append([]Project(nil), library...)
+	ws := projectWorkspace(projects[index].Name)
 	r := projects[index].Remote
 	if r.Repo == "" {
-		r.Repo = newRepo()
+		r.Repo = repoSlug(projects[index].Name)
 	}
 	busy(true)
 	label(status, "Checking GitHub…")
@@ -442,7 +443,7 @@ func publishGame() {
 			busy(true)
 			label(status, "Publishing…")
 			go func() {
-				err := pub.push(owner, r, projects[index].current(), func(next Remote) error {
+				err := pub.push(owner, r, ws, projects[index].current(), func(next Remote) error {
 					projects[index].Remote = next
 					if save(path, projects) != nil {
 						return errors.New("Could not save your publishing progress.")
@@ -456,9 +457,10 @@ func publishGame() {
 						label(status, err.Error())
 						return
 					}
+					repoName := projects[index].Remote.Repo
 					label(status, "Pushed! GitHub Pages is building the game.")
-					if confirm("Game pushed", "https://"+owner+".github.io/"+r.Repo+"/\n\nOpen the GitHub Actions build status?") {
-						openURL("https://github.com/" + owner + "/" + r.Repo + "/actions")
+					if confirm("Game pushed", "https://"+owner+".github.io/"+repoName+"/\n\nOpen the GitHub Actions build status?") {
+						openURL("https://github.com/" + owner + "/" + repoName + "/actions")
 					}
 				})
 			}()
