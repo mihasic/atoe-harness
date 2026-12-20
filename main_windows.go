@@ -121,7 +121,13 @@ func main() {
 		win("MessageBoxW", 0, uintptr(unsafe.Pointer(str("Could not read games.json. Your games have been left untouched."))), uintptr(unsafe.Pointer(str("Atoe"))), 16)
 		return
 	}
-	defer memories.close()
+	var restartExe string
+	defer func() {
+		memories.close()
+		if restartExe != "" {
+			_ = startExecutable(restartExe)
+		}
+	}()
 	cleanupOldExecutable()
 	go ensureBundledRuntime()
 	go checkForUpdate()
@@ -132,6 +138,9 @@ func main() {
 	}
 	defer srv.stop()
 	launchStudioWindow(srv)
+	srv.mu.Lock()
+	restartExe = srv.restartPath
+	srv.mu.Unlock()
 }
 
 func openURL(url string) bool {

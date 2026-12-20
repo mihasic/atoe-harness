@@ -44,6 +44,8 @@ type studioServer struct {
 	ghLoginCode    string
 	ghLoginStatus  string
 	ghLoginUser    string
+	quitCh         chan struct{}
+	restartPath    string
 }
 
 func newStudioServer() (*studioServer, error) {
@@ -56,6 +58,7 @@ func newStudioServer() (*studioServer, error) {
 		chatLog:      map[int][]chatMessage{},
 		agentHistory: map[int][]object{},
 		eventSubs:    map[chan string]struct{}{},
+		quitCh:       make(chan struct{}),
 	}
 	agentProgress = s.broadcastProgress
 	mux := http.NewServeMux()
@@ -181,6 +184,15 @@ func (s *studioServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *studioServer) requestRestart(exePath string) {
+	s.mu.Lock()
+	if s.restartPath == "" {
+		s.restartPath = exePath
+		close(s.quitCh)
+	}
+	s.mu.Unlock()
+}
+
 func (s *studioServer) waitUntilClosed(procDone <-chan struct{}) {
 	start := time.Now()
 	procExited := false
@@ -188,6 +200,8 @@ func (s *studioServer) waitUntilClosed(procDone <-chan struct{}) {
 	defer ticker.Stop()
 	for {
 		select {
+		case <-s.quitCh:
+			return
 		case <-procDone:
 			procExited = true
 			procDone = nil
@@ -856,6 +870,14 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		info := applySelfUpdate()
 		s.mu.Lock()
 		writeJSON(w, info)
+		if info.Applied {
+			if exePath, err := os.Executable(); err == nil {
+				go func() {
+					time.Sleep(400 * time.Millisecond)
+					s.requestRestart(exePath)
+				}()
+			}
+		}
 
 	default:
 		http.NotFound(w, r)

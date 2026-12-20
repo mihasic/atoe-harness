@@ -84,3 +84,20 @@ func TestCheckAndApplyUpdate(t *testing.T) {
 		t.Fatalf("expected .old backup, got %q, err=%v", string(oldGot), err)
 	}
 }
+
+func TestRequestRestartUnblocksWaitUntilClosed(t *testing.T) {
+	srv := &studioServer{quitCh: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		srv.waitUntilClosed(nil)
+		close(done)
+	}()
+
+	srv.requestRestart("/tmp/Atoe.exe")
+	srv.requestRestart("/tmp/Atoe-ignored.exe")
+
+	<-done
+	if srv.restartPath != "/tmp/Atoe.exe" {
+		t.Fatalf("expected restartPath /tmp/Atoe.exe, got %q", srv.restartPath)
+	}
+}

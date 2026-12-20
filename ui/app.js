@@ -673,8 +673,12 @@ async function handleUpdateClick() {
     if (res.error) {
       showToast(res.error);
       btns.forEach((b) => { b.disabled = false; });
-    } else {
+    } else if (res.applied) {
       showToast("Updating and restarting...");
+      setTimeout(() => window.close(), 350);
+    } else {
+      showToast("No update available.");
+      btns.forEach((b) => { b.disabled = false; });
     }
   } else {
     await checkUpdates(true);

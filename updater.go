@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -39,6 +40,11 @@ var (
 	updateState  updateInfo
 	updateClient = &http.Client{Timeout: 60 * time.Second}
 	updateAPIURL = "https://api.github.com/repos/" + updateRepo + "/releases/latest"
+	startExecutable = func(exePath string) error {
+		cmd := exec.Command(exePath, os.Args[1:]...)
+		cmd.Dir = filepath.Dir(exePath)
+		return cmd.Start()
+	}
 )
 
 func appVersion() string {
