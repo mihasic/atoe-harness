@@ -24,11 +24,24 @@ import (
 var uiAssets embed.FS
 
 type chatMessage struct {
-	Role     string `json:"role"`
-	Markdown string `json:"markdown"`
+	Interrupted bool   `json:"interrupted,omitempty"`
+	Role        string `json:"role"`
+	Markdown    string `json:"markdown"`
+}
+
+func hasInterruptedRequest(msgs []chatMessage) bool {
+	return len(msgs) > 0 && msgs[len(msgs)-1].Interrupted
+}
+
+type chatStatus struct {
+	Project string      `json:"project"`
+	Updated int64       `json:"updated"`
+	Stage   *StageEvent `json:"stage"`
+	Lines   []string    `json:"lines"`
 }
 
 type studioServer struct {
+	chat           *chatStatus
 	mu             sync.Mutex
 	url            string
 	stop           func()
@@ -129,6 +142,20 @@ func newStudioServer() (*studioServer, error) {
 func (s *studioServer) broadcastProgress(line string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if chat := s.chat; chat != nil {
+		chat.Updated = time.Now().UnixMilli()
+		if raw, ok := strings.CutPrefix(line, "STAGE:"); ok {
+			var stage StageEvent
+			if json.Unmarshal([]byte(raw), &stage) == nil {
+				chat.Stage = &stage
+			}
+		} else {
+			chat.Lines = append(chat.Lines, line)
+			if len(chat.Lines) > 3 {
+				chat.Lines = chat.Lines[1:]
+			}
+		}
+	}
 	for ch := range s.eventSubs {
 		select {
 		case ch <- line:
@@ -341,6 +368,7 @@ func (s *studioServer) statePayload() map[string]any {
 		}
 	}
 	return map[string]any{
+		"chat":             s.chat,
 		"projects":         projs,
 		"selected":         selected,
 		"messages":         msgs,
@@ -386,6 +414,20 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if ep == "projects/delete" && s.chat != nil {
+		writeJSON(w, map[string]string{"error": "Finish or stop the current request before deleting a game."})
+		return
+	}
+	if s.chat != nil || hasInterruptedRequest(s.chatLog[selected]) {
+		switch ep {
+		case "publish":
+			writeJSON(w, map[string]string{"error": "Finish or stop the current request first."})
+			return
+		case "undo", "choice":
+			writeJSON(w, s.statePayload())
+			return
+		}
+	}
 	switch ep {
 	case "state":
 		writeJSON(w, s.statePayload())
@@ -508,6 +550,10 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		openURL(url)
 		writeJSON(w, map[string]any{"url": url})
 
+	case "chat/status":
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, s.chat)
+
 	case "chat/stop":
 		stopActiveRun()
 		writeJSON(w, map[string]any{"ok": true})
@@ -521,6 +567,10 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		writeJSON(w, map[string]any{"ok": ok})
 
 	case "chat/clear":
+		if s.chat != nil {
+			writeJSON(w, s.statePayload())
+			return
+		}
 		if selected >= 0 && selected < len(library) {
 			ws := projectWorkspace(library[selected].Name)
 			delete(s.chatLog, selected)
@@ -530,15 +580,42 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		}
 		writeJSON(w, s.statePayload())
 
+	case "chat/dismiss":
+		msgs := s.chatLog[selected]
+		if s.chat == nil && selected >= 0 && selected < len(library) && hasInterruptedRequest(msgs) {
+			msgs[len(msgs)-1].Interrupted = false
+			s.chatLog[selected] = append(msgs, chatMessage{Role: "assistant", Markdown: "Stopped here. Any changes already saved are still in your game."})
+			saveChatMessages(projectWorkspace(library[selected].Name), s.chatLog[selected])
+		}
+		writeJSON(w, s.statePayload())
+
 	case "chat":
-		var req struct{ Text string }
+		if s.chat != nil {
+			writeJSON(w, s.statePayload())
+			return
+		}
+		var req struct {
+			Text   string
+			Resume bool
+		}
 		_ = json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req)
 		text := strings.TrimSpace(req.Text)
-		if selected < 0 || text == "" {
+		msgs := s.chatLog[selected]
+		interrupted := hasInterruptedRequest(msgs)
+		if req.Resume && interrupted {
+			text = msgs[len(msgs)-1].Markdown
+		}
+		if selected < 0 || selected >= len(library) || text == "" || req.Resume != interrupted {
 			writeJSON(w, s.statePayload())
 			return
 		}
 		key := loadCredential("OpenRouter")
+		if key == "" && req.Resume {
+			payload := s.statePayload()
+			payload["error"] = "Add your OpenRouter key in Settings first."
+			writeJSON(w, payload)
+			return
+		}
 		if key == "" {
 			s.chatLog[selected] = append(s.chatLog[selected],
 				chatMessage{Role: "user", Markdown: text},
@@ -552,7 +629,9 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		projName := library[idx].Name
 		ws := projectWorkspace(projName)
 		hist := append([]object(nil), s.agentHistory[idx]...)
-		s.chatLog[idx] = append(s.chatLog[idx], chatMessage{Role: "user", Markdown: text})
+		if !req.Resume {
+			s.chatLog[idx] = append(msgs, chatMessage{Role: "user", Markdown: text, Interrupted: true})
+		}
 
 		// Fast path: if no custom workspace code exists yet, ask typesafe/jev-latest
 		// whether this is a simple starter-game tweak (color/speed/lanes/shape) vs full coding agent.
@@ -565,47 +644,67 @@ func (s *studioServer) handleAPI(w http.ResponseWriter, r *http.Request, ep stri
 		}
 		curGame := library[idx].current()
 
+		// A forced session close may skip all cleanup. Replace this checkpoint
+		// with the actual outcome when the request finishes.
+		saveChatMessages(ws, s.chatLog[idx])
+		if req.Resume {
+			text = "Continue the interrupted request below. Inspect the current project first. Keep completed changes and do only the remaining work.\n\n" + text
+		}
+		now := time.Now().UnixMilli()
+		s.chat = &chatStatus{Project: projName, Updated: now}
+		ctx, endRun := beginActiveRun()
+		defer endRun()
 		s.mu.Unlock()
 		var reply string
 		var nextHist []object
 		var err error
-		if !hasCustomCode {
-			if route, cErr := classifyChoice(text, "Is this a simple 3D dodge game setting tweak (colors, speed, lanes, spacing, shape) or a full coding/repo/feature task?", []string{"simple_tweak", "full_agent"}); cErr == nil && route == "simple_tweak" {
-				prop, q, eErr := editWithMemory(curGame, text, "{}")
-				if eErr == nil && q == nil && prop.Game != curGame {
+		if !hasCustomCode && !req.Resume {
+			if route, cErr := classifyChoiceContext(ctx, text, "Is this a simple 3D dodge game setting tweak (colors, speed, lanes, spacing, shape) or a full coding/repo/feature task?", []string{"simple_tweak", "full_agent"}); cErr == nil && route == "simple_tweak" {
+				prop, q, eErr := editWithMemoryContext(ctx, curGame, text, "{}")
+				if !runExpired(ctx) && eErr == nil && q == nil && prop.Game != curGame {
 					s.mu.Lock()
+					s.chat = nil
 					if idx < len(library) && library[idx].Name == projName {
+						s.chatLog[idx][len(s.chatLog[idx])-1].Interrupted = false
 						library[idx] = library[idx].add(prop.Game)
 						_ = save(path, library)
 						reply = formatGameMarkdown(prop.Game, curGame)
 						s.chatLog[idx] = append(s.chatLog[idx], chatMessage{Role: "assistant", Markdown: reply})
-						persistChatTurn(ws, s.chatLog[idx], text, reply)
+						persistChatTurnContext(ctx, ws, s.chatLog[idx], text, reply)
 					}
 					writeJSON(w, s.statePayload())
 					return
 				}
 			}
 		}
-		ensureWorkspaceGit(ws)
-		reply, nextHist, err = runAgentTurn(ws, projName, hist, text)
-		if err == nil {
-			autoCommitWorkspace(ws, text)
+		ensureWorkspaceGitContext(ctx, ws)
+		if !runExpired(ctx) {
+			reply, nextHist, err = runAgentTurnContext(ctx, ws, projName, hist, text)
+		}
+		if !runExpired(ctx) && err == nil {
+			autoCommitWorkspaceContext(ctx, ws, text)
+		}
+		if runExpired(ctx) {
+			reply, nextHist, err = stoppedReply(ctx), hist, nil
 		}
 		s.mu.Lock()
+		s.chat = nil
 
-		if idx < len(library) && library[idx].Name == projName {
+		if idx < len(library) && library[idx].Name == projName && !isLongPause(ctx) {
+			s.chatLog[idx][len(s.chatLog[idx])-1].Interrupted = false
 			if err != nil {
 				s.chatLog[idx] = append(s.chatLog[idx], chatMessage{
 					Role:     "assistant",
 					Markdown: fmt.Sprintf("Error: `%s`", err.Error()),
 				})
+				saveChatMessages(ws, s.chatLog[idx])
 			} else {
 				s.agentHistory[idx] = nextHist
 				s.chatLog[idx] = append(s.chatLog[idx], chatMessage{
 					Role:     "assistant",
 					Markdown: reply,
 				})
-				persistChatTurn(ws, s.chatLog[idx], text, reply)
+				persistChatTurnContext(ctx, ws, s.chatLog[idx], text, reply)
 			}
 		}
 		writeJSON(w, s.statePayload())

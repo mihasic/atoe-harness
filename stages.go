@@ -20,92 +20,25 @@ const (
 	stageWaiting   = "waiting"
 	stageDone      = "done"
 
-	defaultMaxRequestSteps   = 40
-	defaultMaxRequestTime    = 4 * time.Minute
-	defaultSoftStepLimit     = 18
-	defaultSoftTimeLimit     = 90 * time.Second
-	defaultContinueSteps     = 15
-	defaultContinueTime      = 2 * time.Minute
-	defaultMaxPlanRefines    = 2
-	maxParallelSubtasks      = 3
+	defaultMaxRequestSteps = 40
+	defaultSoftStepLimit   = 18
+	defaultSoftTimeLimit   = 90 * time.Second
+	defaultContinueSteps   = 15
+	defaultContinueTime    = 2 * time.Minute
+	defaultMaxPlanRefines  = 2
+	maxParallelSubtasks    = 3
 )
-
-type activeRunState struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	continueCh chan bool
-}
-
-var (
-	runCtrlMu sync.Mutex
-	activeRun *activeRunState
-)
-
-func beginActiveRun() (context.Context, func()) {
-	runCtrlMu.Lock()
-	if activeRun != nil {
-		activeRun.cancel()
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	run := &activeRunState{ctx: ctx, cancel: cancel}
-	activeRun = run
-	runCtrlMu.Unlock()
-
-	cleanup := func() {
-		cancel()
-		runCtrlMu.Lock()
-		if activeRun == run {
-			activeRun = nil
-		}
-		runCtrlMu.Unlock()
-	}
-	return ctx, cleanup
-}
-
-func stopActiveRun() {
-	runCtrlMu.Lock()
-	run := activeRun
-	var ch chan bool
-	if run != nil {
-		ch = run.continueCh
-		run.continueCh = nil
-		run.cancel()
-	}
-	runCtrlMu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- false:
-		default:
-		}
-	}
-}
-
-func respondContinue(keepGoing bool) bool {
-	runCtrlMu.Lock()
-	run := activeRun
-	var ch chan bool
-	if run != nil {
-		ch = run.continueCh
-		run.continueCh = nil
-	}
-	runCtrlMu.Unlock()
-	if ch == nil {
-		return false
-	}
-	select {
-	case ch <- keepGoing:
-		return true
-	default:
-		return false
-	}
-}
 
 func askContinueOrStop(ctx context.Context, tasks []StageTask, stepsUsed, maxSteps int) bool {
 	ch := make(chan bool, 1)
 	runCtrlMu.Lock()
-	if activeRun != nil {
-		activeRun.continueCh = ch
+	run := activeRun
+	if run == nil || run.ctx != ctx || ctx.Err() != nil {
+		runCtrlMu.Unlock()
+		return false
 	}
+	run.continueCh = ch
+	run.promptDeadline = time.Now().Add(2 * time.Minute)
 	runCtrlMu.Unlock()
 
 	emitStage(StageEvent{
@@ -118,16 +51,22 @@ func askContinueOrStop(ctx context.Context, tasks []StageTask, stepsUsed, maxSte
 		AskContinue: true,
 	})
 
-	timer := time.NewTimer(2 * time.Minute)
-	defer timer.Stop()
+	var keepGoing bool
 	select {
-	case keepGoing := <-ch:
-		return keepGoing
+	case keepGoing = <-ch:
 	case <-ctx.Done():
-		return false
-	case <-timer.C:
+	}
+	runCtrlMu.Lock()
+	defer runCtrlMu.Unlock()
+	run.continueCh = nil
+	run.checkTime(time.Now())
+	run.promptDeadline = time.Time{}
+	if !keepGoing || ctx.Err() != nil {
+		run.cancel(context.Canceled)
 		return false
 	}
+	run.deadline = run.deadline.Add(defaultContinueTime)
+	return true
 }
 
 // StageTask represents a single sub-task in a request plan.
@@ -227,12 +166,12 @@ func parsePlanJSON(raw string) (*requestPlan, error) {
 
 // shouldPlanRequest asks the fast classifier whether a user request is complex enough
 // to benefit from splitting into sub-tasks, vs. a quick single-pass edit.
-func shouldPlanRequest(userText string) bool {
+func shouldPlanRequest(ctx context.Context, userText string) bool {
 	emitStage(StageEvent{
 		Stage: stageThinking,
 		Label: "Thinking about your idea...",
 	})
-	ans, err := classifyChoice(
+	ans, err := classifyChoiceContext(ctx,
 		userText,
 		"Is this a simple single-step tweak (like changing a color, speed, or text) or a complex multi-part request (like creating a new game, cloning a repo and modifying it, or adding multiple features)?",
 		[]string{"simple", "complex"},
@@ -244,7 +183,7 @@ func shouldPlanRequest(userText string) bool {
 }
 
 // buildRequestPlan asks the model to split a complex request into 2-5 small sub-tasks.
-func buildRequestPlan(userText string) (*requestPlan, error) {
+func buildRequestPlan(ctx context.Context, userText string) (*requestPlan, error) {
 	emitStage(StageEvent{
 		Stage: stagePlanning,
 		Label: "Making a game plan...",
@@ -253,7 +192,7 @@ func buildRequestPlan(userText string) (*requestPlan, error) {
 		"Mark \"parallel\": true ONLY for read-only or completely independent tasks that do not edit the same files.\n" +
 		"Return ONLY valid JSON: {\"tasks\":[{\"id\":\"1\",\"title\":\"Short kid-friendly step\",\"parallel\":false}]}\n\n" +
 		"Request: " + userText
-	raw, err := chatComplete(agentModel, 512, []object{
+	raw, err := chatComplete(ctx, agentModel, 512, []object{
 		{"role": "user", "content": prompt},
 	}, nil)
 	if err != nil {
@@ -265,7 +204,7 @@ func buildRequestPlan(userText string) (*requestPlan, error) {
 // runStagedRequest orchestrates a complex request through Plan -> Execute (with optional
 // parallel groups) -> Coordinator Refine/Verify -> Done, bounded by step & time limits.
 func runStagedRequest(ctx context.Context, workspace string, history []object, userText string) (string, []object, error) {
-	plan, err := buildRequestPlan(userText)
+	plan, err := buildRequestPlan(ctx, userText)
 	if err != nil || len(plan.Tasks) < 2 {
 		// Fallback gracefully to the standard single-pass loop
 		emitStage(StageEvent{
@@ -273,17 +212,16 @@ func runStagedRequest(ctx context.Context, workspace string, history []object, u
 			Label: "Building your change...",
 		})
 		rawHistory := append(append([]object{}, history...), object{"role": "user", "content": userText})
-		reply, newHistory, loopErr := runAgentLoopBudget(ctx, workspace, rawHistory, defaultMaxRequestSteps, time.Now().Add(defaultMaxRequestTime))
-		if loopErr == nil {
+		reply, newHistory, loopErr := runAgentLoopBudget(ctx, workspace, rawHistory, defaultMaxRequestSteps)
+		if loopErr == nil && !runExpired(ctx) {
 			emitStage(StageEvent{Stage: stageDone, Label: "All done!"})
 		}
 		return reply, newHistory, loopErr
 	}
 
 	maxSteps := defaultMaxRequestSteps
-	deadline := time.Now().Add(defaultMaxRequestTime)
 	softStepAt := defaultSoftStepLimit
-	softTimeAt := time.Now().Add(defaultSoftTimeLimit)
+	softTimeAt := time.Now().Round(0).Add(defaultSoftTimeLimit)
 	stepsUsed := 0
 	var allTools []string
 	curHistory := append([]object{}, history...)
@@ -298,7 +236,7 @@ func runStagedRequest(ctx context.Context, workspace string, history []object, u
 
 	// Execute tasks in order, grouping consecutive parallel tasks (up to maxParallelSubtasks).
 	for i := 0; i < len(plan.Tasks); {
-		if ctx.Err() != nil {
+		if runExpired(ctx) {
 			for k := i; k < len(plan.Tasks); k++ {
 				if plan.Tasks[k].Status == "pending" {
 					plan.Tasks[k].Status = "skipped"
@@ -309,9 +247,8 @@ func runStagedRequest(ctx context.Context, workspace string, history []object, u
 		if stepsUsed >= softStepAt || time.Now().After(softTimeAt) {
 			if askContinueOrStop(ctx, plan.Tasks, stepsUsed, maxSteps) {
 				maxSteps += defaultContinueSteps
-				deadline = deadline.Add(defaultContinueTime)
 				softStepAt = stepsUsed + defaultContinueSteps
-				softTimeAt = time.Now().Add(defaultContinueTime)
+				softTimeAt = time.Now().Round(0).Add(defaultContinueTime)
 			} else {
 				for k := i; k < len(plan.Tasks); k++ {
 					if plan.Tasks[k].Status == "pending" {
@@ -321,7 +258,7 @@ func runStagedRequest(ctx context.Context, workspace string, history []object, u
 				break
 			}
 		}
-		if stepsUsed >= maxSteps || time.Now().After(deadline) {
+		if stepsUsed >= maxSteps {
 			for k := i; k < len(plan.Tasks); k++ {
 				if plan.Tasks[k].Status == "pending" {
 					plan.Tasks[k].Status = "skipped"
@@ -358,7 +295,7 @@ func runStagedRequest(ctx context.Context, workspace string, history []object, u
 			subPrompt := fmt.Sprintf("Overall request: %s\nCurrent sub-task (%d/%d): %s\nComplete this sub-task cleanly and report any important discoveries.", userText, i+1, len(plan.Tasks), plan.Tasks[i].Title)
 			subHist := append(append([]object{}, curHistory...), object{"role": "user", "content": subPrompt})
 			perTaskBudget := min(remaining, 14)
-			_, nextHist, used, tools, subErr := runAgentLoopDetailed(ctx, workspace, subHist, perTaskBudget, deadline, false)
+			_, nextHist, used, tools, subErr := runAgentLoopDetailed(ctx, workspace, subHist, perTaskBudget, false)
 			stepsUsed += used
 			allTools = append(allTools, tools...)
 			if subErr != nil {
@@ -385,7 +322,7 @@ func runStagedRequest(ctx context.Context, workspace string, history []object, u
 					defer wg.Done()
 					subPrompt := fmt.Sprintf("Overall request: %s\nParallel sub-task (%d/%d): %s\nComplete ONLY this sub-task without touching unrelated files.", userText, idx+1, len(plan.Tasks), task.Title)
 					subHist := append(append([]object{}, curHistory...), object{"role": "user", "content": subPrompt})
-					rep, _, used, tools, sErr := runAgentLoopDetailed(ctx, workspace, subHist, perTaskBudget, deadline, false)
+					rep, _, used, tools, sErr := runAgentLoopDetailed(ctx, workspace, subHist, perTaskBudget, false)
 					resCh <- batchRes{idx: idx, reply: rep, used: used, tools: tools, err: sErr}
 				}(k, plan.Tasks[k])
 			}
@@ -411,7 +348,7 @@ func runStagedRequest(ctx context.Context, workspace string, history []object, u
 	}
 
 	// Coordinator verification & bounded refinement loop.
-	for refine := 0; refine < defaultMaxPlanRefines && ctx.Err() == nil && stepsUsed < maxSteps && time.Now().Before(deadline); refine++ {
+	for refine := 0; refine < defaultMaxPlanRefines && !runExpired(ctx) && stepsUsed < maxSteps; refine++ {
 		emitStage(StageEvent{
 			Stage:   stageVerifying,
 			Label:   "Checking that everything works...",
@@ -420,7 +357,7 @@ func runStagedRequest(ctx context.Context, workspace string, history []object, u
 			Tasks:   plan.Tasks,
 		})
 		checkCtx := fmt.Sprintf("Original request: %s\nTools run: %s\nSteps used: %d/%d", userText, strings.Join(allTools, ", "), stepsUsed, maxSteps)
-		verdict, cErr := classifyChoice(
+		verdict, cErr := classifyChoiceContext(ctx,
 			checkCtx,
 			"Does this game-building request look complete, or does the coordinator need one more refinement/fix pass (e.g. missing build, broken controls, or missed requirement)?",
 			[]string{"complete", "refine"},
@@ -443,7 +380,7 @@ func runStagedRequest(ctx context.Context, workspace string, history []object, u
 		})
 		refinePrompt := "Coordinator refinement pass: verify all parts of the original request, check keyboard/touch controls, fix any bugs or missing pieces, and run `npm run build` if applicable."
 		subHist := append(append([]object{}, curHistory...), object{"role": "user", "content": refinePrompt})
-		_, nextHist, used, tools, rErr := runAgentLoopDetailed(ctx, workspace, subHist, min(maxSteps-stepsUsed, 10), deadline, false)
+		_, nextHist, used, tools, rErr := runAgentLoopDetailed(ctx, workspace, subHist, min(maxSteps-stepsUsed, 10), false)
 		stepsUsed += used
 		allTools = append(allTools, tools...)
 		if rErr == nil {
@@ -454,16 +391,19 @@ func runStagedRequest(ctx context.Context, workspace string, history []object, u
 
 	// Produce one final warm summary for the user.
 	reply := "Done! Press **Play** to try your game."
-	if ctx.Err() != nil {
-		reply = "Stopped! Everything built so far is saved — press **Play** or tell me what to do next."
+	if runExpired(ctx) {
+		return stoppedReply(ctx), history, nil
 	} else {
 		summaryHist := append(append([]object{}, curHistory...), object{
 			"role":    "user",
 			"content": "Summarize concisely in 1-2 friendly sentences (in the same language as my original request) what you just built or changed.",
 		})
-		if summary, sErr := chatComplete(agentModel, 600, summaryHist, nil); sErr == nil && strings.TrimSpace(summary) != "" {
+		if summary, sErr := chatComplete(ctx, agentModel, 600, summaryHist, nil); sErr == nil && strings.TrimSpace(summary) != "" {
 			reply = strings.TrimSpace(summary)
 		}
+	}
+	if runExpired(ctx) {
+		return stoppedReply(ctx), history, nil
 	}
 	curHistory = append(curHistory, object{"role": "assistant", "content": reply})
 	if len(allTools) > 0 {

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -52,15 +53,22 @@ func saveSession(workspace string, s persistedSession) {
 	_ = writeFileAtomic(sessionPath(workspace), b, 0600)
 }
 
-func persistChatTurn(ws string, msgs []chatMessage, userText, reply string) {
+func persistChatTurnContext(ctx context.Context, ws string, msgs []chatMessage, userText, reply string) {
 	snapshotMsgs := append([]chatMessage(nil), msgs...)
+	saveChatMessages(ws, snapshotMsgs)
+	if ctx.Err() == nil {
+		maintainSessionAsync(ws, snapshotMsgs, userText, reply)
+	}
+}
+
+func saveChatMessages(ws string, msgs []chatMessage) {
 	sessionMu.Lock()
 	p := sessionPath(ws)
 	var sess persistedSession
 	if raw, err := os.ReadFile(p); err == nil {
 		_ = json.Unmarshal(raw, &sess)
 	}
-	sess.Messages = snapshotMsgs
+	sess.Messages = msgs
 	if len(sess.Messages) > 200 {
 		sess.Messages = sess.Messages[len(sess.Messages)-200:]
 	}
@@ -68,7 +76,6 @@ func persistChatTurn(ws string, msgs []chatMessage, userText, reply string) {
 		_ = writeFileAtomic(p, b, 0600)
 	}
 	sessionMu.Unlock()
-	maintainSessionAsync(ws, snapshotMsgs, userText, reply)
 }
 
 func hashText(s string) string {

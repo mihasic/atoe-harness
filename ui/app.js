@@ -1,7 +1,18 @@
 const token = document.body.dataset.token;
 const studioEvents = new EventSource("/api/events?token=" + encodeURIComponent(token));
-let progressLines = [];
-let currentStage = null;
+let pendingChat = null;
+let checking = false;
+let disconnected = false;
+
+function activityText() {
+  if (disconnected) return "Connection lost. Checking again… If this continues, reopen Atoe.";
+  const chat = state.chat;
+  if (!chat) return "";
+  const seconds = Math.max(0, Math.floor((Date.now() - chat.updated) / 1000));
+  if (seconds >= 7200) return "Checking the task after a long pause…";
+  if (chat.stage?.askContinue) return "Waiting for your answer.";
+  return seconds < 10 ? "Just updated" : "Last update " + (seconds < 60 ? seconds + " seconds" : Math.floor(seconds / 60) + " min") + " ago";
+}
 
 const STAGE_STEPS = [
   { key: "planning", emoji: "🗺️", label: "Plan" },
@@ -19,7 +30,8 @@ function stageStepIndex(stage) {
 }
 
 function renderLiveStageHTML() {
-  const st = currentStage || { stage: "thinking", emoji: "🧠", label: "Working on it..." };
+  const progressLines = state.chat?.lines || [];
+  const st = state.chat?.stage || { stage: "thinking", emoji: "🧠", label: "Working on it..." };
   const activeIdx = stageStepIndex(st.stage);
   const pills = STAGE_STEPS.map((s, idx) => {
     const cls = idx < activeIdx ? "done" : idx === activeIdx ? "active" : "pending";
@@ -65,6 +77,7 @@ function renderLiveStageHTML() {
           <div class="stage-pills">${pills}</div>
         </div>
       </div>
+      <small id="chatActivity">${activityText()}</small>
       ${continueHTML}
       ${tasksHTML}
       ${toolsHTML}
@@ -73,48 +86,78 @@ function renderLiveStageHTML() {
 
 window.__atoeStop = async () => {
   showToast("Stopping...");
-  await api("chat/stop", {});
+  try { await api("chat/stop", {}); }
+  catch { showToast("Couldn’t confirm Stop. Checking the task…"); }
+  await checkChat();
 };
 
 window.__atoeContinue = async (keepGoing) => {
   showToast(keepGoing ? "Keeping going!" : "Stopping here...");
-  await api("chat/continue", { continue: keepGoing });
+  try { await api("chat/continue", { continue: keepGoing }); }
+  catch { showToast("Couldn’t confirm your choice. Checking the task…"); }
+  await checkChat();
 };
 
 function updateLiveStageUI() {
   const card = document.getElementById("liveStageCard");
   if (card) {
+    const stream = document.getElementById("chatStream");
+    const nearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 60;
     card.outerHTML = renderLiveStageHTML();
+    if (nearBottom || state.chat?.stage?.askContinue) stream.scrollTop = stream.scrollHeight;
   }
 }
 
-studioEvents.addEventListener("progress", (ev) => {
-  const line = (ev.data || "").trim();
-  if (!line) return;
-  if (line.startsWith("STAGE:")) {
-    try {
-      currentStage = JSON.parse(line.slice(6));
-      updateLiveStageUI();
-      return;
-    } catch (_) {}
+// The event stream can miss updates during sleep. The server snapshot
+// also lets us recover the result if the original POST never returns.
+async function checkChat() {
+  if (!state.chat || checking) return;
+  checking = true;
+  const previous = state.chat;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const chat = await api("chat/status", null, "GET", controller.signal);
+    if (previous !== state.chat) return;
+    if (!chat) {
+      const result = await api("state", null, "GET", controller.signal);
+      if (previous !== state.chat) return;
+      pendingChat = null;
+      state = result;
+      disconnected = false;
+      render();
+    } else {
+      const changed = JSON.stringify(chat) !== JSON.stringify(previous);
+      state.chat = chat;
+      disconnected = false;
+      if (changed) updateLiveStageUI();
+    }
+  } catch {
+    if (previous === state.chat) disconnected = true;
+  } finally {
+    clearTimeout(timeout);
+    checking = false;
+    const label = document.getElementById("chatActivity");
+    if (label) label.textContent = activityText();
   }
-  progressLines.push(line);
-  if (progressLines.length > 3) progressLines = progressLines.slice(-3);
-  const el = document.getElementById("liveProgress");
-  if (el) {
-    el.innerHTML = progressLines.map((l) => `<div>${escapeHTML(l)}</div>`).join("");
-  }
-});
+}
 
-async function api(path, body, method = body ? "POST" : "GET") {
+studioEvents.addEventListener("progress", checkChat);
+studioEvents.addEventListener("open", checkChat);
+window.addEventListener("focus", checkChat);
+document.addEventListener("visibilitychange", checkChat);
+setInterval(checkChat, 5000);
+
+async function api(path, body, method = body ? "POST" : "GET", signal) {
   const res = await fetch("/api/" + path, {
-    method,
+    method, signal,
     headers: {
       "X-Atoe-Token": token,
       ...(body ? { "Content-Type": "application/json" } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (!res.ok) throw new Error("Request failed");
   return res.json();
 }
 
@@ -123,9 +166,6 @@ function escapeHTML(s) {
 }
 
 function renderMarkdown(md) {
-  if (md && md.includes('id="liveProgress"')) {
-    return renderLiveStageHTML();
-  }
   let html = escapeHTML(md || "");
   html = html.replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.trim()}</code></pre>`);
   html = html.replace(/`([^`]+)`/g, (_, code) => {
@@ -253,6 +293,12 @@ function renderStudio() {
   const stream = document.getElementById("chatStream");
   stream.innerHTML = "";
   const msgs = state.messages || [];
+  const interrupted = msgs.at(-1)?.interrupted && !state.chat;
+  const busy = Boolean(state.chat || interrupted);
+  document.getElementById("btnSend").disabled = busy;
+  document.getElementById("btnClearChat").disabled = Boolean(state.chat);
+  document.getElementById("btnUndo").disabled ||= busy;
+  document.getElementById("btnPublish").disabled = busy;
   const appendMsg = (role, md) => {
     const row = document.createElement("div");
     row.className = "msg-row " + (role === "user" ? "user" : "assistant");
@@ -265,7 +311,7 @@ function renderStudio() {
     }
     const div = document.createElement("div");
     div.className = "msg " + (role === "user" ? "user" : "assistant");
-    div.innerHTML = renderMarkdown(md);
+    div.innerHTML = md === null ? renderLiveStageHTML() : renderMarkdown(md);
     row.appendChild(div);
     stream.appendChild(row);
   };
@@ -275,11 +321,29 @@ function renderStudio() {
   } else {
     msgs.forEach((m) => appendMsg(m.role, m.markdown));
   }
+  if (state.chat && state.chat.project === active?.name) {
+    appendMsg("assistant", null);
+  } else if (state.chat) {
+    appendMsg("assistant", "Working on another game. Open that game to see progress.");
+  } else if (interrupted) {
+    appendMsg("assistant", "This task was interrupted. Should I check what’s already saved and continue where we left off?");
+    const actions = document.createElement("div");
+    actions.className = "stage-continue-bar";
+    actions.innerHTML = '<button class="stage-continue-btn">Continue</button><button class="stage-stop-btn">Stop here</button>';
+    actions.firstChild.onclick = () => sendMessage(true);
+    actions.lastChild.onclick = async () => {
+      try {
+        state = await api("chat/dismiss", {});
+        render();
+      } catch { showToast("Couldn’t save your choice. Please try again."); }
+    };
+    stream.lastChild.lastChild.appendChild(actions);
+  }
   stream.scrollTop = stream.scrollHeight;
 
   const choiceBar = document.getElementById("choiceBar");
   choiceBar.innerHTML = "";
-  if (state.pendingChoice && state.pendingChoice.options) {
+  if (!busy && state.pendingChoice && state.pendingChoice.options) {
     choiceBar.classList.remove("hidden");
     state.pendingChoice.options.forEach((opt, i) => {
       const btn = document.createElement("button");
@@ -296,25 +360,34 @@ function renderStudio() {
   }
 }
 
-async function sendMessage() {
+async function sendMessage(resume = false) {
+  if (state.chat) return;
   const input = document.getElementById("chatInput");
   const text = input.value.trim();
-  if (!text) return;
-  input.value = "";
-  autoResizeInput(input);
-  progressLines = [];
-  currentStage = { stage: "thinking", emoji: "🧠", label: "Thinking about your idea..." };
-  state.messages = (state.messages || []).concat([
-    { role: "user", markdown: text },
-    { role: "assistant", markdown: "_Working on it..._\n\n<div id=\"liveProgress\" class=\"live-progress\"></div>" },
-  ]);
+  if (resume !== Boolean(state.messages?.at(-1)?.interrupted)) return;
+  if (!resume) {
+    if (!text) return;
+    input.value = "";
+    autoResizeInput(input);
+    state.messages = (state.messages || []).concat({ role: "user", markdown: text });
+  }
+  const request = {};
+  pendingChat = request;
+  disconnected = false;
+  state.chat = { project: state.projects[state.selected].name, updated: Date.now() };
   renderStudio();
-  const res = await api("chat", { text });
-  progressLines = [];
-  currentStage = null;
-  if (res.error) showToast(res.error);
-  state = res;
-  renderStudio();
+  try {
+    const result = await api("chat", resume ? { resume: true } : { text });
+    if (request !== pendingChat) return;
+    pendingChat = null;
+    if (result.error) showToast(result.error);
+    state = result;
+    render();
+  } catch {
+    if (request !== pendingChat) return;
+    disconnected = true;
+    await checkChat();
+  }
 }
 
 // Browser 16kHz mono WAV capture (with WinMM fallback)
@@ -434,7 +507,7 @@ function toggleFullscreen() {
 
 // Wire up controls
 document.getElementById("btnBack").onclick = () => setScreen("home");
-document.getElementById("btnSend").onclick = sendMessage;
+document.getElementById("btnSend").onclick = () => sendMessage();
 document.getElementById("chatInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();

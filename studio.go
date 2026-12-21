@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"embed"
 	"encoding/binary"
@@ -184,7 +185,10 @@ func setAPIKey(k string) {
 
 var client = &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-func post(endpoint string, body object, out any) error {
+func post(ctx context.Context, endpoint string, body object, out any) error {
+	if runExpired(ctx) {
+		return ctx.Err()
+	}
 	key := getAPIKey()
 	if key == "" {
 		return errors.New("missing key")
@@ -193,7 +197,7 @@ func post(endpoint string, body object, out any) error {
 	if e != nil {
 		return e
 	}
-	req, e := http.NewRequest("POST", "https://openrouter.ai/api/v1/"+endpoint, bytes.NewReader(b))
+	req, e := http.NewRequestWithContext(ctx, "POST", "https://openrouter.ai/api/v1/"+endpoint, bytes.NewReader(b))
 	if e != nil {
 		return e
 	}
@@ -210,7 +214,7 @@ func post(endpoint string, body object, out any) error {
 	}
 	return json.NewDecoder(io.LimitReader(res.Body, 128<<10)).Decode(out)
 }
-func chatComplete(model string, maxTokens int, messages []object, extra object) (string, error) {
+func chatComplete(ctx context.Context, model string, maxTokens int, messages []object, extra object) (string, error) {
 	body := object{
 		"model":      model,
 		"max_tokens": maxTokens,
@@ -226,7 +230,7 @@ func chatComplete(model string, maxTokens int, messages []object, extra object) 
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if err := post("chat/completions", body, &out); err != nil {
+	if err := post(ctx, "chat/completions", body, &out); err != nil {
 		return "", err
 	}
 	if len(out.Choices) == 0 {
@@ -240,12 +244,16 @@ func change(g Game, idea string) (Game, error) {
 	return next.Game, err
 }
 func editWithMemory(g Game, idea, hints string) (editProposal, *question, error) {
+	return editWithMemoryContext(context.Background(), g, idea, hints)
+}
+
+func editWithMemoryContext(ctx context.Context, g Game, idea, hints string) (editProposal, *question, error) {
 	idea = cleanIdea(idea)
 	if idea == "" {
 		return editProposal{Game: g}, nil, ignoredIdea
 	}
 	current, _ := json.Marshal(g)
-	content, err := chatComplete("deepseek/deepseek-v4.1-flash", 1600, []object{
+	content, err := chatComplete(ctx, "deepseek/deepseek-v4.1-flash", 1600, []object{
 		{"role": "system", "content": instructions + memoryPrompt(hints) + "Active task: game settings and memory review only. No coding tools. Edit this 3D dodge game using mixed Russian, Dutch, Ukrainian or English. Return ONLY complete JSON with the same game keys plus optional Memory or Choice, retaining unrelated fields. Sky, Player, Obstacle are #rrggbb. Shape ship|ball|cube. Integers Speed 4..30, Lanes 3..9, Spacing 6..20. If impossible return unchanged. Current: " + string(current)},
 		{"role": "user", "content": idea},
 	}, object{"response_format": object{"type": "json_object"}})

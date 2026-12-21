@@ -304,9 +304,13 @@ func findSystemBrowser() string {
 }
 
 func execShellCommand(workspace, command, cwd string) string {
+	return execShellCommandContext(context.Background(), workspace, command, cwd)
+}
+
+func execShellCommandContext(ctx context.Context, workspace, command, cwd string) string {
 	dir := resolvePath(workspace, cwd)
 	_ = os.MkdirAll(dir, 0700)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
 	var cmd *exec.Cmd
@@ -321,7 +325,7 @@ func execShellCommand(workspace, command, cwd string) string {
 	}
 	cmd.Dir = dir
 	cmd.Env = agentEnv()
-	hideWindow(cmd)
+	prepareAgentCommand(cmd)
 	out, err := cmd.CombinedOutput()
 	res := string(out)
 	if len(res) > 16000 {
@@ -337,6 +341,10 @@ func execShellCommand(workspace, command, cwd string) string {
 }
 
 func cloneGitHubRepo(workspace, repo, target string) string {
+	return cloneGitHubRepoContext(context.Background(), workspace, repo, target)
+}
+
+func cloneGitHubRepoContext(ctx context.Context, workspace, repo, target string) string {
 	repo = strings.TrimSpace(repo)
 	repo = strings.TrimPrefix(repo, "https://github.com/")
 	repo = strings.TrimPrefix(repo, "http://github.com/")
@@ -352,12 +360,12 @@ func cloneGitHubRepo(workspace, repo, target string) string {
 	if gitPath, err := exec.LookPath("git"); err == nil {
 		entries, _ := os.ReadDir(dest)
 		if len(entries) == 0 {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, gitPath, "clone", "https://github.com/"+repo+".git", ".")
 			cmd.Dir = dest
 			cmd.Env = agentEnv()
-			hideWindow(cmd)
+			prepareAgentCommand(cmd)
 			if out, err := cmd.CombinedOutput(); err == nil {
 				return fmt.Sprintf("Cloned %s into %s via git.\n%s", repo, dest, string(out))
 			}
@@ -365,7 +373,7 @@ func cloneGitHubRepo(workspace, repo, target string) string {
 	}
 
 	// Fallback: download GitHub zipball directly (no git or admin rights needed)
-	req, err := http.NewRequest("GET", "https://api.github.com/repos/"+repo+"/zipball", nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/repos/"+repo+"/zipball", nil)
 	if err != nil {
 		return "error: " + err.Error()
 	}
@@ -392,13 +400,20 @@ func cloneGitHubRepo(workspace, repo, target string) string {
 			prefix = zr.File[0].Name[:i+1]
 		}
 	}
-	if err := extractZip(zipData, dest, prefix); err != nil {
+	if err := extractZipContext(ctx, zipData, dest, prefix); err != nil {
 		return "error extracting archive: " + err.Error()
 	}
 	return fmt.Sprintf("Downloaded and extracted %s into %s (%d entries).", repo, dest, len(zr.File))
 }
 
 func executeTool(workspace, name, rawArgs string) string {
+	return executeToolContext(context.Background(), workspace, name, rawArgs)
+}
+
+func executeToolContext(ctx context.Context, workspace, name, rawArgs string) string {
+	if runExpired(ctx) {
+		return "error: task stopped"
+	}
 	var raw map[string]any
 	if strings.TrimSpace(rawArgs) != "" {
 		if err := json.Unmarshal([]byte(rawArgs), &raw); err != nil {
@@ -414,7 +429,7 @@ func executeTool(workspace, name, rawArgs string) string {
 
 	switch name {
 	case "run_command":
-		return execShellCommand(workspace, args["command"], args["cwd"])
+		return execShellCommandContext(ctx, workspace, args["command"], args["cwd"])
 	case "read_file":
 		p := resolvePath(workspace, args["path"])
 		b, err := os.ReadFile(p)
@@ -498,9 +513,9 @@ func executeTool(workspace, name, rawArgs string) string {
 		}
 		return strings.Join(lines, "\n")
 	case "clone_github_repo":
-		return cloneGitHubRepo(workspace, args["repo"], args["target"])
+		return cloneGitHubRepoContext(ctx, workspace, args["repo"], args["target"])
 	case "web_fetch":
-		req, err := http.NewRequest("GET", args["url"], nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", args["url"], nil)
 		if err != nil {
 			return "error: " + err.Error()
 		}
@@ -519,6 +534,9 @@ func executeTool(workspace, name, rawArgs string) string {
 		}
 		var matches []string
 		_ = filepath.WalkDir(workspace, func(p string, d os.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return filepath.SkipAll
+			}
 			if err != nil {
 				return nil
 			}
@@ -529,7 +547,7 @@ func executeTool(workspace, name, rawArgs string) string {
 				return nil
 			}
 			info, err := d.Info()
-			if err != nil || info.Size() > 256<<10 {
+			if err != nil || !info.Mode().IsRegular() || info.Size() > 256<<10 {
 				return nil
 			}
 			b, err := os.ReadFile(p)
@@ -559,7 +577,7 @@ func executeTool(workspace, name, rawArgs string) string {
 		if targetLang == "" {
 			targetLang = "English"
 		}
-		translated, err := helperTranslate(args["text"], "Translate the following text accurately and naturally into "+targetLang+". Preserve Markdown formatting and code identifiers. Return ONLY the translation.")
+		translated, err := helperTranslateContext(ctx, args["text"], "Translate the following text accurately and naturally into "+targetLang+". Preserve Markdown formatting and code identifiers. Return ONLY the translation.")
 		if err != nil {
 			return "error: " + err.Error()
 		}
@@ -602,26 +620,30 @@ func compactHistory(history []object) []object {
 }
 
 func helperTranslate(text, instruction string) (string, error) {
-	return chatComplete(helperModel, 1000, []object{
+	return helperTranslateContext(context.Background(), text, instruction)
+}
+
+func helperTranslateContext(ctx context.Context, text, instruction string) (string, error) {
+	return chatComplete(ctx, helperModel, 1000, []object{
 		{"role": "system", "content": instruction},
 		{"role": "user", "content": text},
 	}, nil)
 }
 
-func runTranslatedAgentTurn(workspace string, baseHistory []object, userText string) (string, []object, error) {
-	enPrompt, err := helperTranslate(userText, "Translate this game-development request into clear English. Return ONLY the English translation.")
+func runTranslatedAgentTurn(ctx context.Context, workspace string, baseHistory []object, userText string) (string, []object, error) {
+	enPrompt, err := helperTranslateContext(ctx, userText, "Translate this game-development request into clear English. Return ONLY the English translation.")
 	if err != nil || enPrompt == "" {
 		return "", baseHistory, errors.New("translate failed")
 	}
 	trHistory := append(append([]object{}, baseHistory...), object{"role": "user", "content": enPrompt})
-	reply, newHistory, err := runAgentLoop(workspace, trHistory)
+	reply, newHistory, err := runAgentLoopBudget(ctx, workspace, trHistory, defaultMaxRequestSteps)
 	if err != nil {
 		return "", baseHistory, err
 	}
 	if strings.TrimSpace(reply) == "" {
 		reply = "Done! Press Play to try your game."
 	}
-	if localized, lErr := helperTranslate(reply, "Translate this short friendly game-builder reply into the same language as this user message: "+userText+"\nKeep Markdown formatting. Return ONLY the translated reply."); lErr == nil && localized != "" {
+	if localized, lErr := helperTranslateContext(ctx, reply, "Translate this short friendly game-builder reply into the same language as this user message: "+userText+"\nKeep Markdown formatting. Return ONLY the translated reply."); lErr == nil && localized != "" {
 		reply = localized
 	}
 	return reply, newHistory, nil
@@ -630,6 +652,18 @@ func runTranslatedAgentTurn(workspace string, baseHistory []object, userText str
 func runAgentTurn(workspace, projectName string, history []object, userText string) (string, []object, error) {
 	ctx, endRun := beginActiveRun()
 	defer endRun()
+	return runAgentTurnContext(ctx, workspace, projectName, history, userText)
+}
+
+func runAgentTurnContext(ctx context.Context, workspace, projectName string, history []object, userText string) (string, []object, error) {
+	reply, next, err := agentTurn(ctx, workspace, projectName, history, userText)
+	if runExpired(ctx) {
+		return stoppedReply(ctx), history, nil
+	}
+	return reply, next, err
+}
+
+func agentTurn(ctx context.Context, workspace, projectName string, history []object, userText string) (string, []object, error) {
 	if len(history) == 0 {
 		sess := loadSession(workspace)
 		sysPrompt := fmt.Sprintf(
@@ -658,6 +692,10 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 			sysPrompt += "\n\nCompacted summary of earlier chat:\n" + sess.Summary
 		}
 		history = append(history, object{"role": "system", "content": sysPrompt})
+		// The current request is already checkpointed and will be added below.
+		if n := len(sess.Messages); n > 0 && sess.Messages[n-1].Interrupted {
+			sess.Messages = sess.Messages[:n-1]
+		}
 		// Seed with the last 4 visible messages for smooth resumed continuity
 		if len(sess.Messages) > 0 {
 			start := max(0, len(sess.Messages)-4)
@@ -675,18 +713,24 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 	// Upfront language routing via typesafe/jev-latest: translate Dutch/Ukrainian/Other
 	// before calling deepseek-v4.1-flash so we avoid a wasted failed/empty round-trip.
 	needsTranslation := false
-	if lang, cErr := classifyChoice(userText, "What language is this message written in?", []string{"English", "Russian", "Dutch", "Ukrainian", "Other"}); cErr == nil {
+	if lang, cErr := classifyChoiceContext(ctx, userText, "What language is this message written in?", []string{"English", "Russian", "Dutch", "Ukrainian", "Other"}); cErr == nil {
 		if lang == "Dutch" || lang == "Ukrainian" || lang == "Other" {
 			needsTranslation = true
 		}
 	}
 
+	if runExpired(ctx) {
+		return "", history, ctx.Err()
+	}
 	if needsTranslation {
-		return runTranslatedAgentTurn(workspace, history, userText)
+		return runTranslatedAgentTurn(ctx, workspace, history, userText)
 	}
 
-	if shouldPlanRequest(userText) {
+	if shouldPlanRequest(ctx, userText) {
 		reply, newHistory, err := runStagedRequest(ctx, workspace, history, userText)
+		if runExpired(ctx) {
+			return "", history, ctx.Err()
+		}
 		if err == nil && strings.TrimSpace(reply) != "" {
 			return reply, newHistory, nil
 		}
@@ -700,14 +744,17 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 		Label: "Building your change...",
 	})
 	rawHistory := append(append([]object{}, history...), object{"role": "user", "content": userText})
-	reply, newHistory, err := runAgentLoopBudget(ctx, workspace, rawHistory, defaultMaxRequestSteps, time.Now().Add(defaultMaxRequestTime))
+	reply, newHistory, err := runAgentLoopBudget(ctx, workspace, rawHistory, defaultMaxRequestSteps)
+	if runExpired(ctx) {
+		return "", history, ctx.Err()
+	}
 	if err == nil && strings.TrimSpace(reply) != "" {
 		emitStage(StageEvent{Stage: stageDone, Label: "Ready to play!"})
 		return reply, newHistory, nil
 	}
 
 	// Fallback when primary model returns empty or fails on non-English input.
-	trReply, trHistory, trErr := runTranslatedAgentTurn(workspace, history, userText)
+	trReply, trHistory, trErr := runTranslatedAgentTurn(ctx, workspace, history, userText)
 	if trErr == nil {
 		return trReply, trHistory, nil
 	}
@@ -717,33 +764,26 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 	return "I'm ready! Tell me what you'd like to build or change in your game.", newHistory, nil
 }
 
-func runAgentLoop(workspace string, history []object) (string, []object, error) {
-	return runAgentLoopBudget(context.Background(), workspace, history, defaultMaxRequestSteps, time.Now().Add(defaultMaxRequestTime))
-}
-
-func runAgentLoopBudget(ctx context.Context, workspace string, history []object, maxSteps int, deadline time.Time) (string, []object, error) {
-	reply, newHistory, _, _, err := runAgentLoopDetailed(ctx, workspace, history, maxSteps, deadline, true)
+func runAgentLoopBudget(ctx context.Context, workspace string, history []object, maxSteps int) (string, []object, error) {
+	reply, newHistory, _, _, err := runAgentLoopDetailed(ctx, workspace, history, maxSteps, true)
 	return reply, newHistory, err
 }
 
-func runAgentLoopDetailed(ctx context.Context, workspace string, history []object, maxSteps int, deadline time.Time, enableVerify bool) (string, []object, int, []string, error) {
+func runAgentLoopDetailed(ctx context.Context, workspace string, history []object, maxSteps int, enableVerify bool) (string, []object, int, []string, error) {
 	var toolLog []string
 	verifiedOnce := false
 	stepsUsed := 0
 	softStepAt := defaultSoftStepLimit
-	softTimeAt := time.Now().Add(defaultSoftTimeLimit)
+	softTimeAt := time.Now().Round(0).Add(defaultSoftTimeLimit)
 	for step := 0; step < maxSteps; step++ {
-		if ctx != nil && ctx.Err() != nil {
+		if runExpired(ctx) {
 			break
 		}
 		if enableVerify && (step >= softStepAt || time.Now().After(softTimeAt)) {
 			if askContinueOrStop(ctx, nil, step, maxSteps) {
 				maxSteps += defaultContinueSteps
-				if !deadline.IsZero() {
-					deadline = deadline.Add(defaultContinueTime)
-				}
 				softStepAt = step + defaultContinueSteps
-				softTimeAt = time.Now().Add(defaultContinueTime)
+				softTimeAt = time.Now().Round(0).Add(defaultContinueTime)
 				emitStage(StageEvent{
 					Stage: stageWorking,
 					Label: "Keeping going on your game...",
@@ -751,9 +791,6 @@ func runAgentLoopDetailed(ctx context.Context, workspace string, history []objec
 			} else {
 				break
 			}
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			break
 		}
 		stepsUsed = step + 1
 		logAgent("step %d: calling %s (history=%d)", step, agentModel, len(history))
@@ -765,7 +802,7 @@ func runAgentLoopDetailed(ctx context.Context, workspace string, history []objec
 				} `json:"message"`
 			} `json:"choices"`
 		}
-		err := post("chat/completions", object{
+		err := post(ctx, "chat/completions", object{
 			"model":      agentModel,
 			"max_tokens": 16384,
 			"messages":   history,
@@ -792,7 +829,7 @@ func runAgentLoopDetailed(ctx context.Context, workspace string, history []objec
 					Label: "Checking that everything works...",
 				})
 				checkCtx := "Tools run: " + strings.Join(toolLog, ", ") + "\nAgent reply: " + content
-				if verdict, cErr := classifyChoice(checkCtx, "Does this coding/editing task look complete, or does it need one more verification pass (e.g. missed files, untranslated UI strings, or missing build)?", []string{"complete", "needs_followup"}); cErr == nil && verdict == "needs_followup" {
+				if verdict, cErr := classifyChoiceContext(ctx, checkCtx, "Does this coding/editing task look complete, or does it need one more verification pass (e.g. missed files, untranslated UI strings, or missing build)?", []string{"complete", "needs_followup"}); cErr == nil && verdict == "needs_followup" {
 					emitStage(StageEvent{
 						Stage: stageRefining,
 						Label: "Polishing a few details...",
@@ -823,10 +860,13 @@ func runAgentLoopDetailed(ctx context.Context, workspace string, history []objec
 			"tool_calls": msg.ToolCalls,
 		})
 		for _, tc := range msg.ToolCalls {
+			if runExpired(ctx) {
+				break
+			}
 			toolLog = append(toolLog, tc.Function.Name)
 			logAgent("  tool: %s args=%d bytes", tc.Function.Name, len(tc.Function.Arguments))
 			emitProgress(formatToolProgress(tc.Function.Name, tc.Function.Arguments))
-			result := executeTool(workspace, tc.Function.Name, tc.Function.Arguments)
+			result := executeToolContext(ctx, workspace, tc.Function.Name, tc.Function.Arguments)
 			logAgent("  -> result: %d bytes", len(result))
 			history = append(history, object{
 				"role":         "tool",
@@ -837,14 +877,14 @@ func runAgentLoopDetailed(ctx context.Context, workspace string, history []objec
 	}
 	// Step cap, deadline, or user stop reached: return a clean summary.
 	reply := "Done! Press **Play** to try your game."
-	if ctx != nil && ctx.Err() != nil {
-		reply = "Stopped! Everything built so far is saved — press **Play** or tell me what to do next."
+	if runExpired(ctx) {
+		return stoppedReply(ctx), history, stepsUsed, toolLog, nil
 	} else {
 		summaryHistory := append(append([]object{}, history...), object{
 			"role":    "user",
 			"content": "Summarize concisely in 1-2 friendly sentences (in the same language as my original request) what you just completed.",
 		})
-		if summary, err := chatComplete(agentModel, 600, summaryHistory, nil); err == nil && summary != "" {
+		if summary, err := chatComplete(ctx, agentModel, 600, summaryHistory, nil); err == nil && summary != "" {
 			reply = summary
 		}
 	}

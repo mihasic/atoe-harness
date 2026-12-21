@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -122,12 +123,19 @@ func installBundledRuntime(archive []byte, roots []string) (string, error) {
 }
 
 func extractZip(archive []byte, destDir, stripPrefix string) error {
+	return extractZipContext(context.Background(), archive, destDir, stripPrefix)
+}
+
+func extractZipContext(ctx context.Context, archive []byte, destDir, stripPrefix string) error {
 	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
 	if err != nil {
 		return err
 	}
 	cleanDest := filepath.Clean(destDir) + string(os.PathSeparator)
 	for _, f := range zr.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		name := strings.TrimPrefix(f.Name, stripPrefix)
 		name = strings.TrimPrefix(name, "/")
 		if name == "" {

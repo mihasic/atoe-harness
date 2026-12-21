@@ -11,33 +11,39 @@ import (
 	"time"
 )
 
-func runGit(ws string, args ...string) (string, error) {
+func runGit(ctx context.Context, ws string, args ...string) (string, error) {
+	if runExpired(ctx) {
+		return "", ctx.Err()
+	}
 	gitBin, err := exec.LookPath("git")
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, gitBin, args...)
 	cmd.Dir = ws
 	cmd.Env = agentEnv()
-	hideWindow(cmd)
+	prepareAgentCommand(cmd)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 
-func ensureWorkspaceGit(ws string) bool {
+func ensureWorkspaceGitContext(ctx context.Context, ws string) bool {
 	if _, err := exec.LookPath("git"); err != nil {
 		return false
 	}
 	if _, err := os.Stat(filepath.Join(ws, ".git")); err != nil {
-		if _, err := runGit(ws, "init", "-b", "main"); err != nil {
-			if _, err := runGit(ws, "init"); err != nil {
+		if _, err := runGit(ctx, ws, "init", "-b", "main"); err != nil {
+			if _, err := runGit(ctx, ws, "init"); err != nil {
 				return false
 			}
 		}
-		_, _ = runGit(ws, "config", "user.name", "Atoe")
-		_, _ = runGit(ws, "config", "user.email", "atoe@users.noreply.github.com")
+		_, _ = runGit(ctx, ws, "config", "user.name", "Atoe")
+		_, _ = runGit(ctx, ws, "config", "user.email", "atoe@users.noreply.github.com")
+	}
+	if runExpired(ctx) {
+		return false
 	}
 	gi := filepath.Join(ws, ".gitignore")
 	if _, err := os.Stat(gi); err != nil {
@@ -46,11 +52,11 @@ func ensureWorkspaceGit(ws string) bool {
 	return true
 }
 
-func autoCommitWorkspace(ws, message string) {
-	if !ensureWorkspaceGit(ws) {
+func autoCommitWorkspaceContext(ctx context.Context, ws, message string) {
+	if !ensureWorkspaceGitContext(ctx, ws) {
 		return
 	}
-	status, err := runGit(ws, "status", "--porcelain")
+	status, err := runGit(ctx, ws, "status", "--porcelain")
 	if err != nil || strings.TrimSpace(status) == "" {
 		return
 	}
@@ -61,18 +67,19 @@ func autoCommitWorkspace(ws, message string) {
 	if len(msg) > 72 {
 		msg = msg[:72]
 	}
-	_, _ = runGit(ws, "add", "-A")
-	_, _ = runGit(ws, "commit", "-m", msg)
+	_, _ = runGit(ctx, ws, "add", "-A")
+	_, _ = runGit(ctx, ws, "commit", "-m", msg)
 }
 
 func revertLastWorkspaceCommit(ws string) bool {
+	ctx := context.Background()
 	if _, err := os.Stat(filepath.Join(ws, ".git")); err != nil {
 		return false
 	}
-	count, err := runGit(ws, "rev-list", "--count", "HEAD")
+	count, err := runGit(ctx, ws, "rev-list", "--count", "HEAD")
 	if err != nil || count == "" || count == "0" || count == "1" {
 		return false
 	}
-	_, err = runGit(ws, "reset", "--hard", "HEAD~1")
+	_, err = runGit(ctx, ws, "reset", "--hard", "HEAD~1")
 	return err == nil
 }

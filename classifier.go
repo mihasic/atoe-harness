@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 )
@@ -12,11 +13,15 @@ const classifierModel = "typesafe/jev-latest"
 // classifyChoice asks typesafe/jev-latest to pick one of the provided labels.
 // Falls back cleanly on error so callers can default safely.
 func classifyChoice(contextText, question string, choices []string) (string, error) {
+	return classifyChoiceContext(context.Background(), contextText, question, choices)
+}
+
+func classifyChoiceContext(ctx context.Context, contextText, question string, choices []string) (string, error) {
 	if len(choices) == 0 {
 		return "", errors.New("no choices")
 	}
 	prompt := "Question: " + question + "\nOptions: " + strings.Join(choices, ", ") + "\nContext:\n" + contextText + "\nRespond with ONLY one exact option."
-	ans, err := chatComplete(classifierModel, 16, []object{
+	ans, err := chatComplete(ctx, classifierModel, 16, []object{
 		{"role": "user", "content": prompt},
 	}, nil)
 	if err != nil {

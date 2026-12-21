@@ -16,6 +16,10 @@ Atoe is a kid-friendly Windows desktop app for building, playing, and sharing we
 - **Automatic Git history & memory**: Each game workspace is a Git repository with auto-commits after every change, persisted chat history, and background auto-compaction.
 - **Auto-updates**: Periodically checks GitHub Releases (and has an icon button to check on demand).
 
+## Paused tasks
+
+Atoe shows when the task last reported progress. After a pause of two hours or more, or if the app closed during a request, open the game and choose **Continue** or **Stop here**. Continue asks Atoe to inspect the saved files and finish the original request. Stop here leaves saved edits in place. Atoe does not keep the laptop awake or change screen-time limits.
+
 ## Development
 
 ```bash
