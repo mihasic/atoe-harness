@@ -762,6 +762,10 @@ updateButtons().forEach((b) => { b.onclick = handleUpdateClick; });
 (async function init() {
   state = await api("state");
   setScreen("home");
+  if (!state.supportsUpdates) {
+    updateButtons().forEach((button) => button.remove());
+    return;
+  }
   checkUpdates(false);
   setInterval(() => checkUpdates(false, true), 5 * 60 * 1000);
 })();

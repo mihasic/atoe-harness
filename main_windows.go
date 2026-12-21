@@ -1,7 +1,6 @@
 package main
 
 import (
-	"runtime"
 	"unicode/utf16"
 
 	"strings"
@@ -115,32 +114,8 @@ func proc(hwnd, msg, w, l uintptr) uintptr {
 	}
 	return 0
 }
-func main() {
-	runtime.LockOSThread()
-	if initLibrary() != nil {
-		win("MessageBoxW", 0, uintptr(unsafe.Pointer(str("Could not read games.json. Your games have been left untouched."))), uintptr(unsafe.Pointer(str("Atoe"))), 16)
-		return
-	}
-	var restartExe string
-	defer func() {
-		memories.close()
-		if restartExe != "" {
-			_ = startExecutable(restartExe)
-		}
-	}()
-	cleanupOldExecutable()
-	go ensureBundledRuntime()
-	go checkForUpdate()
-	srv, err := newStudioServer()
-	if err != nil {
-		win("MessageBoxW", 0, uintptr(unsafe.Pointer(str("Could not start Atoe Studio."))), uintptr(unsafe.Pointer(str("Atoe"))), 16)
-		return
-	}
-	defer srv.stop()
-	launchStudioWindow(srv)
-	srv.mu.Lock()
-	restartExe = srv.restartPath
-	srv.mu.Unlock()
+func showStartupError(message string) {
+	win("MessageBoxW", 0, uintptr(unsafe.Pointer(str(message))), uintptr(unsafe.Pointer(str("Atoe"))), 16)
 }
 
 func openURL(url string) bool {

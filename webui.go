@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -375,6 +376,7 @@ func (s *studioServer) statePayload() map[string]any {
 		"pendingChoice":    choiceView,
 		"hasOpenRouterKey": loadCredential("OpenRouter") != "",
 		"githubConnected":  loadCredential("GitHub") != "",
+		"supportsUpdates":  runtime.GOOS == "windows",
 		"micActive":        s.micActive,
 	}
 }

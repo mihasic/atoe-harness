@@ -1,56 +1,16 @@
-//go:build darwin || windows
+//go:build windows
 
 package main
 
 import (
+	"context"
 	"errors"
-	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
+	"time"
 )
 
-const (
-	previous = 101 + iota
-	nextGame
-	create
-	play
-	talk
-	idea
-	apply
-	undo
-	status
-	secret
-	eye
-	keyNote
-	title
-	settings
-	cancel
-	keyHint
-	connect
-	githubHint
-	publish
-	exitGame
-	chat
-	slot0
-	slot1
-	slot2
-	slot3
-	mascot
-	mascotSmall
-	optionA
-	optionB
-	delegateChoice
-	skipChoice
-	done = 0x8001
-)
-
-var library []Project
-var path string
-var selected = -1
-var page int
 var chats = map[int][]string{}
-var recorder mic
+
 var closePreview func()
 
 type result struct {
@@ -63,49 +23,6 @@ type result struct {
 
 var results = make(chan result, 1)
 
-var preferences bool
-var pending *question
-
-func newName(ps []Project) string {
-	names := []string{"Star Sprint", "Moon Dash", "Rocket Rush", "Cosmic Cat", "Sky Surfer", "Ice Comet", "Sun Racer", "Candy Orbit", "Dino Drift"}
-	used := map[string]bool{}
-	for _, p := range ps {
-		used[strings.ToLower(p.Name)] = true
-	}
-	for i := len(ps); ; i++ {
-		n := names[i%len(names)]
-		if i >= len(names) {
-			n += " " + strconv.Itoa(i/len(names)+1)
-		}
-		if !used[strings.ToLower(n)] {
-			return n
-		}
-	}
-}
-func visible(id int) bool {
-	if id == settings || id == status {
-		return true
-	}
-	if preferences {
-		return id == secret || id == eye || id == keyNote || id >= keyHint && id <= githubHint
-	}
-	if selected < 0 {
-		if id == mascot {
-			return len(library) == 0
-		}
-		if id == mascotSmall {
-			return len(library) > 0
-		}
-		if id >= slot0 && id <= slot3 {
-			return page+id-slot0 < len(library)
-		}
-		return id == title || id == create || id == previous && page > 0 || id == nextGame && page+4 < len(library)
-	}
-	if pending != nil {
-		return id == exitGame || id == title || id == chat || id == talk || id == play || id >= optionA && id <= skipChoice
-	}
-	return id == exitGame || id == title || id == chat || id == publish || id >= play && id <= undo || id == cancel && recorder.handle != 0
-}
 func screen() {
 	for id := previous; id <= skipChoice; id++ {
 		show(id, visible(id))
@@ -391,20 +308,6 @@ func remember(p Project, raw []byte) {
 	say("Atoe   I updated what I remember about our games.")
 	label(status, "Game memory updated.")
 }
-func initLibrary() error {
-	os.Unsetenv("OPENROUTER_API_KEY")
-	dir, e := os.UserConfigDir()
-	if e != nil {
-		return e
-	}
-	path = filepath.Join(dir, "Atoe", "games.json")
-	library, e = load(path)
-	if e == nil {
-		memories = startMemory(filepath.Join(filepath.Dir(path), "memory"), library)
-	}
-	return e
-}
-
 func publishGame() {
 	token := loadCredential("GitHub")
 	if token == "" {
@@ -464,6 +367,134 @@ func publishGame() {
 					}
 				})
 			}()
+		})
+	}()
+}
+
+var keyDirty bool
+var fillingKey bool
+var keyTimer *time.Timer
+var keyGeneration uint64
+var linked bool
+
+func fillKey(value string) {
+	fillingKey = true
+	label(secret, value)
+	fillingKey = false
+	keyDirty = false
+}
+func keyEdited() {
+	if !preferences || fillingKey {
+		return
+	}
+	keyDirty = true
+	keyGeneration++
+	version := keyGeneration
+	if keyTimer != nil {
+		keyTimer.Stop()
+	}
+	label(keyNote, "Checking key…")
+	keyTimer = time.AfterFunc(700*time.Millisecond, func() {
+		onUI(func() {
+			if preferences && version == keyGeneration {
+				flushKey()
+			}
+		})
+	})
+}
+func flushKey() {
+	if !preferences || !keyDirty {
+		return
+	}
+	keyGeneration++
+	if keyTimer != nil {
+		keyTimer.Stop()
+	}
+	value := read(secret)
+	if value != "" && !keyPattern.MatchString(value) {
+		label(keyNote, "Incomplete key. Previous setting kept.")
+		return
+	}
+	if !storeCredential("OpenRouter", value) {
+		label(keyNote, "Unable to save. Check secure storage.")
+		return
+	}
+	keyDirty = false
+	setAPIKey("")
+	if value == "" {
+		label(keyNote, "Key removed.")
+	} else {
+		label(keyNote, "Saved on this device.")
+	}
+}
+func loginLabel() {
+	if linked {
+		label(connect, "Sign out of GitHub")
+	} else {
+		label(connect, "Log in with GitHub")
+	}
+}
+
+var loginCancel context.CancelFunc
+var loginVersion int
+var updates = make(chan func(), 8)
+
+func onUI(f func()) { updates <- f; notifyDone() }
+func cancelLogin() {
+	if loginCancel != nil {
+		loginCancel()
+		loginCancel = nil
+		loginVersion++
+		loginLabel()
+	}
+}
+func githubAction(publishing bool) {
+	if loginCancel != nil {
+		cancelLogin()
+		label(status, "Login cancelled.")
+		return
+	}
+	if linked && !publishing {
+		if storeCredential("GitHub", "") {
+			linked = false
+			loginLabel()
+			label(status, "Signed out on this device.")
+		} else {
+			label(status, "Could not remove the GitHub login.")
+		}
+		return
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	loginCancel = stop
+	version := loginVersion
+	label(connect, "Cancel login")
+	label(status, "Starting GitHub login…")
+	go func() {
+		token, user, err := authorize(ctx, githubClientID, publishing, func(code string) {
+			onUI(func() {
+				if version != loginVersion {
+					return
+				}
+				label(status, "Enter "+code+" at github.com/login/device")
+				openURL("https://github.com/login/device")
+			})
+		})
+		onUI(func() {
+			if version != loginVersion {
+				return
+			}
+			cancelLogin()
+			if err != nil {
+				label(status, "Login failed or expired. Please try again.")
+				return
+			}
+			if !storeCredential("GitHub", token) {
+				label(status, "Could not save your GitHub login.")
+				return
+			}
+			linked = true
+			loginLabel()
+			label(status, "Connected to GitHub as @"+user)
 		})
 	}()
 }

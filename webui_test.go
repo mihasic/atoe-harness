@@ -4,7 +4,10 @@ package main
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -45,5 +48,32 @@ func TestInterruptedChatCheckpoint(t *testing.T) {
 	saveChatMessages(ws, append(msgs, chatMessage{Role: "assistant", Markdown: "Stopped here."}))
 	if hasInterruptedRequest(loadSession(ws).Messages) {
 		t.Fatal("prompt survived dismissal")
+	}
+}
+
+func TestStudioWindowAssets(t *testing.T) {
+	previous := agentProgress
+	defer func() { agentProgress = previous }()
+	srv, err := newStudioServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.stop()
+	for _, path := range []string{"", "app.js", "style.css"} {
+		resp, err := http.Get(srv.url + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || len(data) == 0 {
+			t.Fatalf("loading /%s: %s, %v", path, resp.Status, err)
+		}
+		if path == "" {
+			html := string(data)
+			if strings.Contains(html, "__ATOE_TOKEN__") || !strings.Contains(html, `src="/app.js"`) || !strings.Contains(html, `href="/style.css"`) {
+				t.Fatal("studio page missing shared assets or token substitution")
+			}
+		}
 	}
 }

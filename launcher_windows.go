@@ -31,39 +31,3 @@ func findAppBrowser() string {
 	}
 	return ""
 }
-
-func launchStudioWindow(srv *studioServer) {
-	url := srv.url
-	browser := findAppBrowser()
-	if browser == "" {
-		openURL(url)
-		srv.waitUntilClosed(nil)
-		return
-	}
-	profileDir := filepath.Join(os.TempDir(), "atoe-ui-profile")
-	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
-		profileDir = filepath.Join(cacheDir, "Atoe", "ui-profile")
-	}
-	_ = os.MkdirAll(profileDir, 0700)
-	cmd := exec.Command(browser,
-		"--app="+url,
-		"--user-data-dir="+profileDir,
-		"--start-maximized",
-		"--no-first-run",
-		"--no-default-browser-check",
-		"--disable-background-mode",
-		"--disable-session-crashed-bubble",
-		"--hide-crash-restore-bubble",
-	)
-	if err := cmd.Start(); err != nil {
-		openURL(url)
-		srv.waitUntilClosed(nil)
-		return
-	}
-	procDone := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(procDone)
-	}()
-	srv.waitUntilClosed(procDone)
-}
