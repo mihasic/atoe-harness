@@ -245,7 +245,7 @@ func editWithMemory(g Game, idea, hints string) (editProposal, *question, error)
 		return editProposal{Game: g}, nil, ignoredIdea
 	}
 	current, _ := json.Marshal(g)
-	content, err := chatComplete("z-ai/glm-5.3-flash", 1600, []object{
+	content, err := chatComplete("deepseek/deepseek-v4.1-flash", 1600, []object{
 		{"role": "system", "content": instructions + memoryPrompt(hints) + "Active task: game settings and memory review only. No coding tools. Edit this 3D dodge game using mixed Russian, Dutch, Ukrainian or English. Return ONLY complete JSON with the same game keys plus optional Memory or Choice, retaining unrelated fields. Sky, Player, Obstacle are #rrggbb. Shape ship|ball|cube. Integers Speed 4..30, Lanes 3..9, Spacing 6..20. If impossible return unchanged. Current: " + string(current)},
 		{"role": "user", "content": idea},
 	}, object{"response_format": object{"type": "json_object"}})

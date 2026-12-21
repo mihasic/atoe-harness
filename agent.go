@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	agentModel  = "z-ai/glm-5.3-flash"
+	agentModel  = "deepseek/deepseek-v4.1-flash"
 	helperModel = "openrouter/auto"
 )
 
@@ -673,7 +673,7 @@ func runAgentTurn(workspace, projectName string, history []object, userText stri
 	history = compactHistory(history)
 
 	// Upfront language routing via typesafe/jev-latest: translate Dutch/Ukrainian/Other
-	// before calling glm-5.3-flash so we avoid a wasted failed/empty round-trip.
+	// before calling deepseek-v4.1-flash so we avoid a wasted failed/empty round-trip.
 	needsTranslation := false
 	if lang, cErr := classifyChoice(userText, "What language is this message written in?", []string{"English", "Russian", "Dutch", "Ukrainian", "Other"}); cErr == nil {
 		if lang == "Dutch" || lang == "Ukrainian" || lang == "Other" {

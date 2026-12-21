@@ -101,7 +101,7 @@ Use Neon Slalom as a reference for quick offline play and Poepsik Stars for dist
 
 ## 4. Voice, humor and safety
 
-The baseline routes speech through OpenRouter's `~google/gemini-flash-latest` alias and reviewed text through `z-ai/glm-5.3-flash`. The alias can change its underlying model. The intended behavior is independent of provider. The child never needs to select a language or model.
+The baseline routes speech through OpenRouter's `~google/gemini-flash-latest` alias and reviewed text through `deepseek/deepseek-v4.1-flash`. The alias can change its underlying model. The intended behavior is independent of provider. The child never needs to select a language or model.
 
 **Poepsik** is a monkey in a cat onesie with round monkey ears under pointed hood ears, a pale muzzle, curly monkey tail, white paws and a bell collar. He is crazy about sausages. Recognize Poepsik and Пупсик in game context, and connect sosiski, сосиски and worstjes. Preserve the fictional name while omitting real personal details. Use him when relevant. Never assume every project needs him.
 
