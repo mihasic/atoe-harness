@@ -64,25 +64,29 @@ static NSDictionary *keyQuery(const char *account) {
              (__bridge id)kSecAttrAccount:[NSString stringWithUTF8String:account]};
 }
 int storeSecret(const char *account,const char *text) {
-    NSMutableDictionary *q = [keyQuery(account) mutableCopy];
-    if (!*text) {
-        OSStatus result = SecItemDelete((__bridge CFDictionaryRef)q);
-        return result==errSecSuccess || result==errSecItemNotFound;
+    @autoreleasepool {
+        NSMutableDictionary *q = [keyQuery(account) mutableCopy];
+        if (!*text) {
+            OSStatus result = SecItemDelete((__bridge CFDictionaryRef)q);
+            return result==errSecSuccess || result==errSecItemNotFound;
+        }
+        NSDictionary *attrs = @{(__bridge id)kSecValueData:[NSData dataWithBytes:text length:strlen(text)]};
+        OSStatus result = SecItemUpdate((__bridge CFDictionaryRef)q,(__bridge CFDictionaryRef)attrs);
+        if (result==errSecItemNotFound) {
+            [q addEntriesFromDictionary:attrs];
+            q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
+            result = SecItemAdd((__bridge CFDictionaryRef)q,NULL);
+        }
+        return result==errSecSuccess;
     }
-    NSDictionary *attrs = @{(__bridge id)kSecValueData:[NSData dataWithBytes:text length:strlen(text)]};
-    OSStatus result = SecItemUpdate((__bridge CFDictionaryRef)q,(__bridge CFDictionaryRef)attrs);
-    if (result==errSecItemNotFound) {
-        [q addEntriesFromDictionary:attrs];
-        q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
-        result = SecItemAdd((__bridge CFDictionaryRef)q,NULL);
-    }
-    return result==errSecSuccess;
 }
 char *loadSecret(const char *account) {
-    NSMutableDictionary *q = [keyQuery(account) mutableCopy];
-    q[(__bridge id)kSecReturnData] = @YES;
-    CFTypeRef data = NULL;
-    if (SecItemCopyMatching((__bridge CFDictionaryRef)q,&data)!=errSecSuccess) return NULL;
-    NSData *value = CFBridgingRelease(data);
-    return strndup(value.bytes,value.length);
+    @autoreleasepool {
+        NSMutableDictionary *q = [keyQuery(account) mutableCopy];
+        q[(__bridge id)kSecReturnData] = @YES;
+        CFTypeRef data = NULL;
+        if (SecItemCopyMatching((__bridge CFDictionaryRef)q,&data)!=errSecSuccess) return NULL;
+        NSData *value = CFBridgingRelease(data);
+        return strndup(value.bytes,value.length);
+    }
 }

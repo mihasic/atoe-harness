@@ -19,8 +19,11 @@ import (
 )
 
 func findAppBrowser() string {
-	home, _ := os.UserHomeDir()
-	for _, dir := range []string{"/Applications", filepath.Join(home, "Applications")} {
+	dirs := []string{"/Applications"}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs, filepath.Join(home, "Applications"))
+	}
+	for _, dir := range dirs {
 		for _, name := range []string{"Microsoft Edge", "Google Chrome", "Chromium"} {
 			p := filepath.Join(dir, name+".app", "Contents", "MacOS", name)
 			if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {

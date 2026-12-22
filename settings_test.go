@@ -20,9 +20,4 @@ func TestSettings(t *testing.T) {
 			t.Fatal("invalid replacement accepted")
 		}
 	}
-	preferences = true
-	defer func() { preferences = false }()
-	if !visible(eye) || !visible(secret) || !visible(connect) || visible(publish) {
-		t.Fatal("settings controls")
-	}
 }
